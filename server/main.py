@@ -10,6 +10,7 @@ FastAPI server providing REST API for:
 """
 
 import os
+import re
 import sys
 import gzip
 import json
@@ -513,6 +514,47 @@ def auth_rotate_api_token(request: Request):
     conn.commit()
     conn.close()
     return {"success": True, "api_token": token, "user_id": me["id"]}
+
+
+@app.get("/api/obs-plugin/download")
+def download_obs_plugin(request: Request):
+    """Serve a personalized standalone OBS Auto-Pusher Python plugin with the user's API token pre-filled."""
+    me = require_auth(request, DB_PATH)
+    token = me.get("api_token") or ""
+    if not token:
+        token = generate_api_token()
+        conn = get_db()
+        conn.execute("UPDATE users SET api_token = ? WHERE id = ?", (token, me["id"]))
+        conn.commit()
+        conn.close()
+
+    tpl_path = os.path.join(PROJECT_ROOT, "server", "templates", "iidx_dog_obs_pusher.py")
+    if not os.path.exists(tpl_path):
+        raise HTTPException(status_code=500, detail="OBS 插件模板文件缺失")
+
+    with open(tpl_path, "r", encoding="utf-8") as f:
+        code = f.read()
+
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    host = request.headers.get("host") or "iidx.dog"
+    server_url = f"{proto}://{host}"
+    safe_dj = re.sub(r"[^a-zA-Z0-9_-]", "_", me["dj_name"] or "player")
+
+    code = (
+        code.replace("__SERVER_URL__", server_url)
+        .replace("__USER_ID__", str(me["id"]))
+        .replace("__DJ_NAME__", (me["dj_name"] or "PLAYER").replace('"', '\\"'))
+        .replace("__API_TOKEN__", token)
+    )
+
+    return Response(
+        content=code.encode("utf-8"),
+        media_type="text/x-python; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="iidx_dog_obs_pusher_{safe_dj}.py"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.post("/api/users")
