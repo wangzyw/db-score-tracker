@@ -1059,6 +1059,62 @@ def _table_cache_put(cache_key: tuple, payload: dict, request: Request):
     return Response(content=raw, media_type="application/json")
 
 
+@app.get("/api/chart-leaderboard")
+def get_chart_leaderboard(
+    song_key: str = Query(...),
+    difficulty: str = Query("ANOTHER"),
+    battle_type: str = Query("DBR"),
+):
+    """Public per-chart leaderboard across all players (DJ Name, EX Score, Clear Lamp, Update Date)."""
+    conn = get_db()
+    cur = conn.cursor()
+    b_type = "DBM" if battle_type.upper() == "DBM" else "DBR"
+    diff = difficulty.strip().upper()
+    rows = cur.execute(
+        """
+        SELECT sc.user_id, u.dj_name, sc.score, sc.score_rate, sc.dj_level,
+               sc.true_lamp, sc.clear_lamp, sc.played_at
+        FROM scores sc
+        JOIN users u ON u.id = sc.user_id
+        WHERE sc.song_key = ? AND UPPER(sc.difficulty) = ? AND UPPER(sc.battle_type) = ?
+        """,
+        (song_key, diff, b_type),
+    ).fetchall()
+    conn.close()
+
+    entries = []
+    for r in rows:
+        lamp = canonical_lamp(r["true_lamp"] or r["clear_lamp"])
+        if lamp == "NO_PLAY" and not (r["score"] and r["score"] > 0):
+            continue
+        entries.append(
+            {
+                "user_id": r["user_id"],
+                "dj_name": r["dj_name"],
+                "ex_score": r["score"] if (r["score"] and r["score"] > 0) else None,
+                "score_rate": r["score_rate"],
+                "dj_level": r["dj_level"],
+                "clear_lamp": lamp,
+                "lamp_rank": LAMP_ORDER.get(lamp, 0),
+                "updated_at": r["played_at"] or "",
+            }
+        )
+
+    entries.sort(
+        key=lambda x: (
+            x["ex_score"] if x["ex_score"] is not None else -1,
+            x["lamp_rank"],
+            x["updated_at"],
+        ),
+        reverse=True,
+    )
+    for idx, item in enumerate(entries, start=1):
+        item["rank"] = idx
+        item.pop("lamp_rank", None)
+
+    return {"leaderboard": entries, "battle_type": b_type}
+
+
 @app.get("/api/dbr-table")
 def get_dbr_table(
     request: Request,
