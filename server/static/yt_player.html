@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>IIDX YouTube Live OBS Player + Overlay (All-in-One)</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+    body, html {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #000;
+      position: relative;
+    }
+    iframe#ytIframe {
+      width: 100vw;
+      height: 100vh;
+      border: none;
+      display: block;
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 1;
+    }
+
+    /* 悬浮挂件容器层 (默认穿透点击，不影响视频交互) */
+    .overlay-wrapper {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 999999;
+      pointer-events: none;
+      display: flex;
+      padding: 24px;
+    }
+
+    /* 支持通过 URL 参数灵活设置摆放位置 */
+    .overlay-wrapper.pos-bottom-left  { align-items: flex-end; justify-content: flex-start; }
+    .overlay-wrapper.pos-bottom-right { align-items: flex-end; justify-content: flex-end; }
+    .overlay-wrapper.pos-top-left     { align-items: flex-start; justify-content: flex-start; }
+    .overlay-wrapper.pos-top-right    { align-items: flex-start; justify-content: flex-end; }
+
+    /* 主卡片容器 */
+    .overlay-card {
+      position: relative;
+      background: rgba(12, 14, 24, 0.92);
+      border: 1px solid rgba(0, 242, 254, 0.35);
+      border-left: 4px solid #00f2fe;
+      border-radius: 12px;
+      padding: 16px 22px;
+      min-width: 540px;
+      max-width: 720px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.7), 0 0 20px rgba(0, 242, 254, 0.15);
+      backdrop-filter: blur(12px);
+      color: #fff;
+      transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+      transform: translateY(0);
+      opacity: 1;
+    }
+
+    .overlay-card.hidden {
+      transform: translateY(30px);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* 顶栏状态与标签 */
+    .top-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+
+    .status-pill {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      padding: 3px 10px;
+      border-radius: 20px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .status-playing {
+      background: rgba(0, 242, 254, 0.2);
+      color: #00f2fe;
+      border: 1px solid rgba(0, 242, 254, 0.5);
+    }
+    .status-playing::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #00f2fe;
+      box-shadow: 0 0 8px #00f2fe;
+      animation: pulse 1.5s infinite;
+    }
+
+    .status-result {
+      background: rgba(255, 75, 145, 0.25);
+      color: #ff4b91;
+      border: 1px solid rgba(255, 75, 145, 0.6);
+    }
+
+    .diff-badge {
+      font-size: 11px;
+      font-weight: 800;
+      padding: 3px 8px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.1);
+      color: #eee;
+    }
+    .diff-ANOTHER { background: rgba(255, 59, 48, 0.25); color: #ff453a; border: 1px solid rgba(255, 59, 48, 0.4); }
+    .diff-HYPER { background: rgba(255, 159, 10, 0.25); color: #ff9f0a; border: 1px solid rgba(255, 159, 10, 0.4); }
+    .diff-LEGGENDARIA { background: rgba(191, 90, 242, 0.25); color: #bf5af2; border: 1px solid rgba(191, 90, 242, 0.4); }
+
+    /* 歌名与艺术家 */
+    .song-title-row {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      margin-bottom: 8px;
+    }
+    .song-title {
+      font-size: 20px;
+      font-weight: 800;
+      color: #ffffff;
+      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
+      letter-spacing: 0.5px;
+    }
+    .song-artist {
+      font-size: 13px;
+      color: #8e9bb0;
+      font-weight: 500;
+    }
+
+    /* 表内难度（核心展示区） */
+    .tier-badges-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .tier-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .tier-dbr {
+      background: linear-gradient(135deg, rgba(4, 190, 254, 0.18), rgba(79, 172, 254, 0.25));
+      border: 1px solid rgba(0, 242, 254, 0.5);
+      color: #38ef7d;
+      text-shadow: 0 0 8px rgba(56, 239, 125, 0.3);
+    }
+    .tier-dbm {
+      background: linear-gradient(135deg, rgba(238, 9, 121, 0.18), rgba(255, 106, 0, 0.25));
+      border: 1px solid rgba(255, 75, 145, 0.5);
+      color: #ff9a8b;
+    }
+    .tier-best {
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: #c4d1eb;
+      font-size: 11px;
+    }
+
+    /* 结算面板特有区块 */
+    .result-section {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .result-score-box {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+    .result-score-val {
+      font-size: 26px;
+      font-weight: 900;
+      color: #00f2fe;
+      text-shadow: 0 0 12px rgba(0, 242, 254, 0.5);
+    }
+    .result-lamp-badge {
+      font-size: 13px;
+      font-weight: 800;
+      padding: 4px 12px;
+      border-radius: 6px;
+      letter-spacing: 0.5px;
+    }
+    .lamp-FAILED { background: #ff3b30; color: #fff; box-shadow: 0 0 12px rgba(255, 59, 48, 0.5); }
+    .lamp-ECLEAR { background: #34c759; color: #fff; box-shadow: 0 0 12px rgba(52, 199, 89, 0.5); }
+    .lamp-ACLEAR { background: #af52de; color: #fff; box-shadow: 0 0 12px rgba(175, 82, 222, 0.5); }
+
+    .judge-pills {
+      display: flex;
+      gap: 6px;
+      font-size: 11px;
+      color: #a0aec0;
+      font-weight: 600;
+    }
+    .judge-pills span b { color: #fff; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 底层：YouTube 纯净视频播放器 -->
+  <iframe
+    id="ytIframe"
+    allow="autoplay; accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+    referrerpolicy="origin"
+    src=""
+  ></iframe>
+
+  <!-- 顶层：透明赛博朋克实时转播悬浮挂件 -->
+  <div id="overlayWrapper" class="overlay-wrapper pos-bottom-left">
+    <div id="card" class="overlay-card hidden">
+      <!-- 顶栏状态与模式 -->
+      <div class="top-meta">
+        <div id="statusBadge" class="status-pill status-playing">NOW PLAYING</div>
+        <div id="diffBadge" class="diff-badge diff-ANOTHER">DP ANOTHER 10</div>
+        <div id="battleType" class="diff-badge" style="background: rgba(0,242,254,0.15); color: #00f2fe;">DBR (1P/2P RAN)</div>
+      </div>
+
+      <!-- 歌曲名称与艺术家 -->
+      <div class="song-title-row">
+        <div id="songTitle" class="song-title">歌曲准备中...</div>
+        <div id="songArtist" class="song-artist"></div>
+      </div>
+
+      <!-- 表内难度标签行 -->
+      <div class="tier-badges-row">
+        <div id="dbrTier" class="tier-chip tier-dbr" style="display: none;">⚡ DBR: -</div>
+        <div id="dbmTier" class="tier-chip tier-dbm" style="display: none;">💎 DBM: -</div>
+        <div id="bestRecord" class="tier-chip tier-best" style="display: none;">🏆 BEST: -</div>
+      </div>
+
+      <!-- 结算时刻详细框 -->
+      <div id="resultBox" class="result-section" style="display: none;">
+        <div class="result-score-box">
+          <span style="font-size: 12px; color: #718096; font-weight: 700;">FINAL EX</span>
+          <span id="resScore" class="result-score-val">-</span>
+          <span id="resLamp" class="result-lamp-badge lamp-FAILED">-</span>
+        </div>
+        <div id="resJudges" class="judge-pills">
+          <span>PG <b id="jPg">-</b></span>
+          <span>GR <b id="jGr">-</b></span>
+          <span>GD <b id="jGd">-</b></span>
+          <span>BD <b id="jBd">-</b></span>
+          <span>PR <b id="jPr">-</b></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // 1. 初始化 YouTube 播放器
+    const urlParams = new URLSearchParams(window.location.search);
+    let raw = urlParams.get('v') || '209woj_Kmh0';
+    let videoId = raw;
+    if (raw.includes('v=')) {
+      videoId = raw.split('v=')[1].split('&')[0];
+    } else if (raw.includes('youtu.be/')) {
+      videoId = raw.split('youtu.be/')[1].split('?')[0];
+    } else if (raw.includes('live/')) {
+      videoId = raw.split('live/')[1].split('?')[0];
+    } else if (raw.includes('embed/')) {
+      videoId = raw.split('embed/')[1].split('?')[0];
+    }
+    document.getElementById('ytIframe').src = `https://www.youtube.com/embed/${videoId}?autoplay=1&mute=0&playsinline=1`;
+
+    // 2. 挂件位置支持 (可选: pos=bottom-left, bottom-right, top-left, top-right)
+    const pos = urlParams.get('pos') || 'bottom-left';
+    document.getElementById('overlayWrapper').className = `overlay-wrapper pos-${pos}`;
+
+    // 3. 转播挂件状态机轮询驱动
+    const card = document.getElementById('card');
+    const statusBadge = document.getElementById('statusBadge');
+    const diffBadge = document.getElementById('diffBadge');
+    const battleType = document.getElementById('battleType');
+    const songTitle = document.getElementById('songTitle');
+    const songArtist = document.getElementById('songArtist');
+    const dbrTier = document.getElementById('dbrTier');
+    const dbmTier = document.getElementById('dbmTier');
+    const bestRecord = document.getElementById('bestRecord');
+    const resultBox = document.getElementById('resultBox');
+    const resScore = document.getElementById('resScore');
+    const resLamp = document.getElementById('resLamp');
+    const jPg = document.getElementById('jPg');
+    const jGr = document.getElementById('jGr');
+    const jGd = document.getElementById('jGd');
+    const jBd = document.getElementById('jBd');
+    const jPr = document.getElementById('jPr');
+
+    async function pollLiveState() {
+      try {
+        const resp = await fetch('/api/live/state?t=' + Date.now());
+        if (!resp.ok) return;
+        const data = await resp.json();
+        renderState(data);
+      } catch (e) {
+        // console.error(e);
+      }
+    }
+
+    function renderState(data) {
+      const state = data.state || "IDLE";
+      const song = data.current_song;
+      const result = data.last_result;
+
+      // 选歌/待机
+      if (state === "IDLE") {
+        card.classList.add('hidden');
+        return;
+      }
+
+      // 进歌 / 游玩中
+      if ((state === "LOADING" || state === "PLAYING") && song) {
+        card.classList.remove('hidden');
+        statusBadge.className = 'status-pill status-playing';
+        statusBadge.textContent = state === "LOADING" ? 'SONG LOADING' : 'NOW PLAYING';
+        
+        diffBadge.className = `diff-badge diff-${song.difficulty || 'ANOTHER'}`;
+        diffBadge.textContent = `DP ${song.difficulty || 'ANOTHER'} ${song.level || 10}`;
+        
+        const bType = song.battle_type || "DBR";
+        battleType.textContent = bType === "DP" ? "普通 DP" : (bType === "DBM" ? "DBM (OFF/MIR)" : "DBR (1P/2P RAN)");
+        battleType.style.color = bType === "DP" ? "#ff79c6" : (bType === "DBM" ? "#ffd700" : "#00f2fe");
+        battleType.style.background = bType === "DP" ? "rgba(255,121,198,0.18)" : (bType === "DBM" ? "rgba(255,215,0,0.18)" : "rgba(0,242,254,0.15)");
+        
+        songTitle.textContent = song.title || '未知曲目';
+        songArtist.textContent = song.artist || '';
+
+        if (song.dbr_tier) {
+          dbrTier.style.display = 'inline-flex';
+          dbrTier.textContent = `⚡ DBR: ${song.dbr_tier}`;
+        } else {
+          dbrTier.style.display = 'none';
+        }
+
+        if (song.dbm_tier) {
+          dbmTier.style.display = 'inline-flex';
+          dbmTier.textContent = `💎 DBM: ${song.dbm_tier}`;
+        } else {
+          dbmTier.style.display = 'none';
+        }
+
+        if (song.best && song.best.score) {
+          bestRecord.style.display = 'inline-flex';
+          bestRecord.textContent = `🏆 BEST: EX ${song.best.score} (${song.best.true_lamp || 'CLEAR'})`;
+        } else {
+          bestRecord.style.display = 'none';
+        }
+
+        resultBox.style.display = 'none';
+        return;
+      }
+
+      // 结算瞬间
+      if (state === "RESULT" && result) {
+        card.classList.remove('hidden');
+        statusBadge.className = 'status-pill status-result';
+        statusBadge.textContent = 'STAGE RESULT';
+
+        diffBadge.className = `diff-badge diff-${result.difficulty || 'ANOTHER'}`;
+        diffBadge.textContent = `DP ${result.difficulty || 'ANOTHER'} ${result.level || 10}`;
+
+        const bType = result.battle_type || "DBR";
+        battleType.textContent = bType === "DP" ? "普通 DP" : (bType === "DBM" ? "DBM (OFF/MIR)" : "DBR (1P/2P RAN)");
+        battleType.style.color = bType === "DP" ? "#ff79c6" : (bType === "DBM" ? "#ffd700" : "#00f2fe");
+        battleType.style.background = bType === "DP" ? "rgba(255,121,198,0.18)" : (bType === "DBM" ? "rgba(255,215,0,0.18)" : "rgba(0,242,254,0.15)");
+
+        songTitle.textContent = result.title || '';
+        songArtist.textContent = result.artist || '';
+
+        if (result.dbr_tier) {
+          dbrTier.style.display = 'inline-flex';
+          dbrTier.textContent = `⚡ DBR: ${result.dbr_tier}`;
+        }
+        if (result.dbm_tier) {
+          dbmTier.style.display = 'inline-flex';
+          dbmTier.textContent = `💎 DBM: ${result.dbm_tier}`;
+        }
+
+        resultBox.style.display = 'flex';
+        resScore.textContent = result.ex_score || 0;
+        
+        const lamp = result.true_lamp || 'CLEAR';
+        resLamp.textContent = lamp;
+        resLamp.className = 'result-lamp-badge ' + (lamp.includes('FAIL') ? 'lamp-FAILED' : (lamp.includes('E-') ? 'lamp-ECLEAR' : 'lamp-ACLEAR'));
+
+        if (result.pgreat !== undefined && result.pgreat !== null) {
+          jPg.textContent = result.pgreat;
+          jGr.textContent = result.great || 0;
+          jGd.textContent = result.good || 0;
+          jBd.textContent = result.bad || 0;
+          jPr.textContent = result.poor || 0;
+          document.getElementById('resJudges').style.display = 'flex';
+        } else {
+          document.getElementById('resJudges').style.display = 'none';
+        }
+      }
+    }
+
+    setInterval(pollLiveState, 800);
+    pollLiveState();
+  </script>
+</body>
+</html>

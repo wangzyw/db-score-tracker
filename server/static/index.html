@@ -1,0 +1,1163 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>IIDX BATTLE SCORE SCANNER | DBM / DBR 成绩识别存分看板</title>
+  <link rel="stylesheet" href="/styles.css?v=20261121_bingo">
+</head>
+<body>
+  <!-- Header -->
+  <header>
+    <div class="header-main-row">
+      <div class="logo">
+        <span>beatmania IIDX</span>
+        <span class="logo-badge" style="background: linear-gradient(135deg, #ff007f, #ffd700);">BATTLE</span>
+      </div>
+      <div class="header-user-area">
+        <button class="user-pill-btn" onclick="openUserModal()" id="btn-current-user" title="点击切换或注册玩家">
+          <span class="user-pill-icon">👤</span>
+          <span class="user-pill-name" id="display-user-name">MAIN</span>
+          <span class="user-pill-arrow">▾</span>
+        </button>
+      </div>
+    </div>
+    <nav class="nav-scroll-bar">
+      <button class="nav-btn active" data-tab="tab-dashboard">📊 成绩看板</button>
+      <button class="nav-btn" data-tab="tab-dbr">📈 DBR 难度表</button>
+      <button class="nav-btn" data-tab="tab-dbm9">🪞 DBM ☆9</button>
+      <button class="nav-btn" data-tab="tab-dbm10">🪞 DBM ☆10</button>
+      <button class="nav-btn" data-tab="tab-scanner">📸 拍照存分</button>
+      <button class="nav-btn" data-tab="tab-vod-scanner">📺 录播切片存分</button>
+      <button class="nav-btn" data-tab="tab-library">🎵 全量曲库</button>
+      <button class="nav-btn" data-tab="tab-mobile">📱 手机说明</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- TAB 1: DASHBOARD -->
+    <section id="tab-dashboard" class="tab-pane active">
+      <!-- Battle Summary Stats -->
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-title">已存 Battle 成绩</div>
+          <div class="stat-value" id="stat-total-scores">0</div>
+        </div>
+        <div class="stat-card" style="border-color: #ffd700;">
+          <div class="stat-title" style="color: #ffd700;">DBM (Mirror) 记录</div>
+          <div class="stat-value" id="stat-dbm" style="color: #ffd700;">0</div>
+        </div>
+        <div class="stat-card" style="border-color: #00e5ff;">
+          <div class="stat-title" style="color: #00e5ff;">DBR (Random) 记录</div>
+          <div class="stat-value" id="stat-dbr" style="color: #00e5ff;">0</div>
+        </div>
+        <div class="stat-card" style="border-left: 4px solid var(--accent-cyan);">
+          <div class="stat-title" style="color: var(--accent-cyan);">📷 照片实录 (有分有图)</div>
+          <div class="stat-value" id="stat-photo-scores" style="color: var(--accent-cyan);">0</div>
+        </div>
+        <div class="stat-card" style="border-left: 4px solid #a855f7;">
+          <div class="stat-title" style="color: #a855f7;">🎥 直播识别 (实机流)</div>
+          <div class="stat-value" id="stat-streaming-scores" style="color: #a855f7;">0</div>
+        </div>
+        <div class="stat-card" style="border-left: 4px solid #ffb300;">
+          <div class="stat-title" style="color: #ffb300;">⚡ 手动点灯 (仅灯种)</div>
+          <div class="stat-value" id="stat-manual-lamps" style="color: #ffb300;">0</div>
+        </div>
+        <div class="stat-card hard">
+          <div class="stat-title">HARD CLEAR (硬音)</div>
+          <div class="stat-value" id="stat-hard">0</div>
+        </div>
+        <div class="stat-card easy">
+          <div class="stat-title">E-CLEAR (等价/原版)</div>
+          <div class="stat-value" id="stat-easy">0</div>
+        </div>
+        <div class="stat-card assist">
+          <div class="stat-title">A-CLEAR (仅免盘过)</div>
+          <div class="stat-value" id="stat-assist">0</div>
+        </div>
+      </div>
+
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.8rem;">
+        <div style="display: flex; gap: 0.8rem; align-items: center; flex-wrap: wrap;">
+          <h2>Battle 存分记录</h2>
+          <div style="display: flex; gap: 0.35rem; align-items: center;">
+            <span style="font-size: 0.8rem; color: var(--text-muted); margin-right: 0.2rem;">模式:</span>
+            <button class="btn-secondary active" id="filter-battle-all" onclick="filterBattleType('')">全部</button>
+            <button class="btn-secondary" id="filter-battle-dbm" onclick="filterBattleType('DBM')">仅 DBM</button>
+            <button class="btn-secondary" id="filter-battle-dbr" onclick="filterBattleType('DBR')">仅 DBR</button>
+          </div>
+          <div style="display: flex; gap: 0.35rem; align-items: center; margin-left: 0.5rem;">
+            <span style="font-size: 0.8rem; color: var(--text-muted); margin-right: 0.2rem;">来源区分:</span>
+            <button class="btn-secondary active" id="filter-source-all" onclick="filterScoreSource('')">全部</button>
+            <button class="btn-secondary" id="filter-source-photo" onclick="filterScoreSource('photo')">📷 照片实录</button>
+            <button class="btn-secondary" id="filter-source-streaming" onclick="filterScoreSource('streaming')">🎥 直播流识别</button>
+            <button class="btn-secondary" id="filter-source-manual" onclick="filterScoreSource('manual')">⚡ 手动点灯</button>
+          </div>
+        </div>
+        <button class="btn-secondary" onclick="loadScores()">🔄 刷新列表</button>
+      </div>
+
+      <div class="data-table-wrapper">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>曲目名称 / 艺术家</th>
+              <th>模式</th>
+              <th>记录来源</th>
+              <th>等效点灯</th>
+              <th>DJ Level</th>
+              <th>EX Score</th>
+              <th>BP (CB)</th>
+              <th>PG / GR / GD / BD / PR</th>
+              <th>存分时间</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="scores-table-body">
+            <tr>
+              <td colspan="10" style="text-align: center; color: var(--text-muted); padding: 2rem;">
+                暂无存分记录，请前往「拍照识图存分」上传成绩图识别存入
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB: DBR DIFFICULTY TABLE -->
+    <section id="tab-dbr" class="tab-pane">
+      <!-- Title & Controls Header -->
+      <div class="dbr-header-card">
+        <div class="dbr-header-top">
+          <div>
+            <div class="dbr-badge-hero">BATTLE DBR 专用</div>
+            <h1 class="dbr-title">小狗狗 DBR 難易度表 <span class="dbr-title-sub">（☆7-☆10，绿灯基准）</span></h1>
+            <p class="dbr-subtitle">
+              专为双乱 (BATTLE RAN/RAN) 打造的点灯看板 · 绿灯基准 (EASY CLEAR及以上为通关) · 剩余未排进表的 ☆7-☆10 歌曲已自动归入「未划分」难度
+            </p>
+          </div>
+          <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+            <button class="btn-secondary btn-changelog" onclick="openChangeLogModal('DBR')" title="查看 DBR 难度表历史定级变更与投票讨论">📜 定级变更日志</button>
+            <button class="btn-primary" onclick="loadDbrTable()">🔄 刷新 DBR 看板</button>
+          </div>
+        </div>
+
+        <!-- Global DBR Stats Bar -->
+        <div class="dbr-stats-bar">
+          <div class="dbr-stat-pill main">
+            <span class="label">总收录谱面</span>
+            <span class="value" id="dbr-stat-total">0</span>
+          </div>
+          <div class="lamp-bar-wrap" id="dbr-lamp-bar"></div>
+        </div>
+      </div>
+
+      <!-- Chapter Tabs -->
+      <div class="dbr-chapter-tabs" id="dbr-chapter-tabs">
+        <button class="dbr-ch-btn active" data-ch="" onclick="filterDbrChapter('')">全部篇章 <span class="ch-badge" id="ch-badge-all">0</span></button>
+        <button class="dbr-ch-btn ch-alien" data-ch="外星人篇" onclick="filterDbrChapter('外星人篇')">👽 外星人篇 (ЯЯ7~ЯЯ1) <span class="ch-badge" id="ch-badge-alien">0</span></button>
+        <button class="dbr-ch-btn ch-kaiden" data-ch="皆传篇" onclick="filterDbrChapter('皆传篇')">👑 皆传篇 (Я10~Я7) <span class="ch-badge" id="ch-badge-kaiden">0</span></button>
+        <button class="dbr-ch-btn ch-adv" data-ch="进阶篇" onclick="filterDbrChapter('进阶篇')">⚡ 进阶篇 (Я6~Я1) <span class="ch-badge" id="ch-badge-adv">0</span></button>
+        <button class="dbr-ch-btn ch-intro" data-ch="入门篇" onclick="filterDbrChapter('入门篇')">🌱 入门篇 (Я0~Я-4) <span class="ch-badge" id="ch-badge-intro">0</span></button>
+        <button class="dbr-ch-btn ch-unassigned" data-ch="未划分" onclick="filterDbrChapter('未划分')">📦 未划分 (7-10级剩余) <span class="ch-badge" id="ch-badge-unassigned">0</span></button>
+      </div>
+
+      <!-- Tier Quick Nav Pills -->
+      <div class="dbr-tier-nav-wrapper">
+        <span class="tier-nav-label">快速跳转难度:</span>
+        <div class="dbr-tier-nav" id="dbr-tier-nav">
+          <!-- Rendered by JS -->
+        </div>
+      </div>
+
+      <!-- Filter & Search Toolbar -->
+      <div class="dbr-toolbar">
+        <div class="dbr-search-wrap">
+          <input type="text" id="dbr-search-input" class="search-input" placeholder="🔍 快速搜索歌名 (中/日/英)..." oninput="onDbrSearchInput()">
+          <button class="btn-clear-search" id="dbr-clear-search" onclick="clearDbrSearch()" style="display:none;">✕</button>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>收录范围:</label>
+          <select id="dbr-avail-select" onchange="onDbrFilterChange()">
+            <option value="AC_PLAYABLE" selected>🕹️ 街机现行可玩 (默认)</option>
+            <option value="INF_PLAYABLE">💻 INFINITAS 可玩 (共有+独占)</option>
+            <option value="ALL">🌐 全曲库 (含现行/INF/DEL)</option>
+            <option value="INF_ONLY">🏷️ 仅 INF 独占标签 [INF]</option>
+            <option value="DEL_ONLY">🏷️ 仅双无/削除标签 [DEL]</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>版本:</label>
+          <select id="dbr-version-select" onchange="onDbrFilterChange()">
+            <option value="">全部版本</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>等级:</label>
+          <select id="dbr-level-select" onchange="onDbrFilterChange()">
+            <option value="">全部等级</option>
+            <option value="10">☆10</option>
+            <option value="9">☆9</option>
+            <option value="8">☆8</option>
+            <option value="7">☆7</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>点灯筛选:</label>
+          <select id="dbr-lamp-select" onchange="onDbrFilterChange()">
+            <option value="">全部点灯</option>
+            <option value="green_cleared">🟢 已绿灯通关 (Easy+)</option>
+            <option value="cleared">✅ 全部通关 (Assist+)</option>
+            <option value="not_cleared">❌ 未通关 (Fail / NoPlay)</option>
+            <option value="noplay">⚪ NO PLAY (未游玩)</option>
+            <option value="failed">⚫ FAILED (未能通关)</option>
+            <option value="assist">🟣 ASSIST CLEAR</option>
+            <option value="easy">🟢 EASY CLEAR</option>
+            <option value="clear">🔵 CLEAR</option>
+            <option value="hard">🔴 HARD CLEAR</option>
+            <option value="exh">🟡 EX-HARD CLEAR</option>
+            <option value="fc">🌈 FULL COMBO</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>Tier内排序:</label>
+          <select id="dbr-sort-select" onchange="onDbrFilterChange()">
+            <option value="level_title" selected>等级 ↓ → 曲名 A-Z (默认)</option>
+            <option value="ver_desc">版本 (新→旧) → 等级 → 曲名</option>
+            <option value="ver_asc">版本 (旧→新) → 等级 → 曲名</option>
+            <option value="lamp_desc">点灯 (已点优先) → 等级 → 曲名</option>
+            <option value="lamp_asc">点灯 (未点优先) → 等级 → 曲名</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-checks">
+          <label class="checkbox-label"><input type="checkbox" id="dbr-check-cn" onchange="onDbrFilterChange()"> 仅CN隔離</label>
+        </div>
+
+        <div style="margin-left: auto; display: flex; gap: 0.5rem;">
+          <button class="btn-secondary btn-sm" onclick="toggleAllDbrTiers(true)">全部展开</button>
+          <button class="btn-secondary btn-sm" onclick="toggleAllDbrTiers(false)">全部折叠</button>
+        </div>
+      </div>
+
+      <!-- Tiers Container -->
+      <div id="dbr-tiers-container" class="dbr-tiers-container">
+        <div style="text-align: center; padding: 3rem; color: var(--text-secondary);">
+          <div class="spinner"></div>
+          <div style="margin-top: 1rem;">正在加载 DBR 难易度表点灯数据...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: DBM ☆9 DIFFICULTY TABLE -->
+    <section id="tab-dbm9" class="tab-pane">
+      <!-- Title & Controls Header -->
+      <div class="dbr-header-card dbm-theme">
+        <div class="dbr-header-top">
+          <div>
+            <div class="dbr-badge-hero dbm">BATTLE DBM (右M) · ☆9</div>
+            <h1 class="dbr-title">小狗狗 DBM ☆9 難易度表 <span class="dbr-title-sub">（⑥~-2 & 未划分，右M，绿灯基准）</span></h1>
+            <p class="dbr-subtitle">
+              专为双镜 (BATTLE OFF/MIR / 右M) 打造的点灯看板 · 绿灯基准 (EASY CLEAR及以上为通关) · 剩余未排进表的 ☆9 歌曲已归入「未划分」
+            </p>
+          </div>
+          <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+            <button class="btn-secondary btn-changelog" onclick="openChangeLogModal('DBM', 9)" title="查看 ☆9 DBM 难度表历史定级变更与投票讨论">📜 定级变更日志</button>
+            <button class="btn-primary" onclick="loadDbm9Table()">🔄 刷新 ☆9 DBM</button>
+          </div>
+        </div>
+
+        <!-- Global DBM9 Stats Bar -->
+        <div class="dbr-stats-bar">
+          <div class="dbr-stat-pill main dbm">
+            <span class="label">☆9 总谱面</span>
+            <span class="value" id="dbm9-stat-total">0</span>
+          </div>
+          <div class="lamp-bar-wrap" id="dbm9-lamp-bar"></div>
+        </div>
+      </div>
+
+      <!-- Tier Quick Nav Pills -->
+      <div class="dbr-tier-nav-wrapper">
+        <span class="tier-nav-label">快速跳转难度:</span>
+        <div class="dbr-tier-nav" id="dbm9-tier-nav">
+          <!-- Rendered by JS -->
+        </div>
+      </div>
+
+      <!-- Filter & Search Toolbar -->
+      <div class="dbr-toolbar">
+        <div class="dbr-search-wrap">
+          <input type="text" id="dbm9-search-input" class="search-input" placeholder="🔍 快速搜索 ☆9 歌名 (中/日/英)..." oninput="onDbm9SearchInput()">
+          <button class="btn-clear-search" id="dbm9-clear-search" onclick="clearDbm9Search()" style="display:none;">✕</button>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>收录范围:</label>
+          <select id="dbm9-avail-select" onchange="onDbm9FilterChange()">
+            <option value="AC_PLAYABLE" selected>🕹️ 街机现行可玩 (默认)</option>
+            <option value="INF_PLAYABLE">💻 INFINITAS 可玩 (共有+独占)</option>
+            <option value="ALL">🌐 全曲库 (含现行/INF/DEL)</option>
+            <option value="INF_ONLY">🏷️ 仅 INF 独占标签 [INF]</option>
+            <option value="DEL_ONLY">🏷️ 仅双无/削除标签 [DEL]</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>版本:</label>
+          <select id="dbm9-version-select" onchange="onDbm9FilterChange()">
+            <option value="">全部版本</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>点灯筛选:</label>
+          <select id="dbm9-lamp-select" onchange="onDbm9FilterChange()">
+            <option value="">全部点灯</option>
+            <option value="green_cleared">🟢 已绿灯通关 (Easy+)</option>
+            <option value="cleared">✅ 全部通关 (Assist+)</option>
+            <option value="not_cleared">❌ 未通关 (Fail / NoPlay)</option>
+            <option value="noplay">⚪ NO PLAY (未游玩)</option>
+            <option value="failed">⚫ FAILED (未能通关)</option>
+            <option value="assist">🟣 ASSIST CLEAR</option>
+            <option value="easy">🟢 EASY CLEAR</option>
+            <option value="clear">🔵 CLEAR</option>
+            <option value="hard">🔴 HARD CLEAR</option>
+            <option value="exh">🟡 EX-HARD CLEAR</option>
+            <option value="fc">🌈 FULL COMBO</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>Tier内排序:</label>
+          <select id="dbm9-sort-select" onchange="onDbm9FilterChange()">
+            <option value="level_title" selected>等级 ↓ → 曲名 A-Z (默认)</option>
+            <option value="ver_desc">版本 (新→旧) → 等级 → 曲名</option>
+            <option value="ver_asc">版本 (旧→新) → 等级 → 曲名</option>
+            <option value="lamp_desc">点灯 (已点优先) → 等级 → 曲名</option>
+            <option value="lamp_asc">点灯 (未点优先) → 等级 → 曲名</option>
+          </select>
+        </div>
+
+        <div style="margin-left: auto; display: flex; gap: 0.5rem;">
+          <button class="btn-secondary btn-sm" onclick="toggleAllDbm9Tiers(true)">全部展开</button>
+          <button class="btn-secondary btn-sm" onclick="toggleAllDbm9Tiers(false)">全部折叠</button>
+        </div>
+      </div>
+
+      <!-- Tiers Container -->
+      <div id="dbm9-tiers-container" class="dbr-tiers-container">
+        <div style="text-align: center; padding: 3rem; color: var(--text-secondary);">
+          <div class="spinner"></div>
+          <div style="margin-top: 1rem;">正在加载 ☆9 DBM 难易度表数据...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: DBM ☆10 DIFFICULTY TABLE -->
+    <section id="tab-dbm10" class="tab-pane">
+      <!-- Title & Controls Header -->
+      <div class="dbr-header-card dbm-theme">
+        <div class="dbr-header-top">
+          <div>
+            <div class="dbr-badge-hero dbm">BATTLE DBM (右M) · ☆10</div>
+            <h1 class="dbr-title">小狗狗 DBM ☆10 難易度表 <span class="dbr-title-sub">（⑤~-2 & 未划分，右M，绿灯基准）</span></h1>
+            <p class="dbr-subtitle">
+              专为双镜 (BATTLE OFF/MIR / 右M) 打造的点灯看板 · 绿灯基准 (EASY CLEAR及以上为通关) · 剩余未排进表的 ☆10 歌曲已归入「未划分」
+            </p>
+          </div>
+          <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+            <button class="btn-secondary btn-changelog" onclick="openChangeLogModal('DBM', 10)" title="查看 ☆10 DBM 难度表历史定级变更与投票讨论">📜 定级变更日志</button>
+            <button class="btn-primary" onclick="loadDbm10Table()">🔄 刷新 ☆10 DBM</button>
+          </div>
+        </div>
+
+        <!-- Global DBM10 Stats Bar -->
+        <div class="dbr-stats-bar">
+          <div class="dbr-stat-pill main dbm">
+            <span class="label">☆10 总谱面</span>
+            <span class="value" id="dbm10-stat-total">0</span>
+          </div>
+          <div class="lamp-bar-wrap" id="dbm10-lamp-bar"></div>
+        </div>
+      </div>
+
+      <!-- Tier Quick Nav Pills -->
+      <div class="dbr-tier-nav-wrapper">
+        <span class="tier-nav-label">快速跳转难度:</span>
+        <div class="dbr-tier-nav" id="dbm10-tier-nav">
+          <!-- Rendered by JS -->
+        </div>
+      </div>
+
+      <!-- Filter & Search Toolbar -->
+      <div class="dbr-toolbar">
+        <div class="dbr-search-wrap">
+          <input type="text" id="dbm10-search-input" class="search-input" placeholder="🔍 快速搜索 ☆10 歌名 (中/日/英)..." oninput="onDbm10SearchInput()">
+          <button class="btn-clear-search" id="dbm10-clear-search" onclick="clearDbm10Search()" style="display:none;">✕</button>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>收录范围:</label>
+          <select id="dbm10-avail-select" onchange="onDbm10FilterChange()">
+            <option value="AC_PLAYABLE" selected>🕹️ 街机现行可玩 (默认)</option>
+            <option value="INF_PLAYABLE">💻 INFINITAS 可玩 (共有+独占)</option>
+            <option value="ALL">🌐 全曲库 (含现行/INF/DEL)</option>
+            <option value="INF_ONLY">🏷️ 仅 INF 独占标签 [INF]</option>
+            <option value="DEL_ONLY">🏷️ 仅双无/削除标签 [DEL]</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>版本:</label>
+          <select id="dbm10-version-select" onchange="onDbm10FilterChange()">
+            <option value="">全部版本</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>点灯筛选:</label>
+          <select id="dbm10-lamp-select" onchange="onDbm10FilterChange()">
+            <option value="">全部点灯</option>
+            <option value="green_cleared">🟢 已绿灯通关 (Easy+)</option>
+            <option value="cleared">✅ 全部通关 (Assist+)</option>
+            <option value="not_cleared">❌ 未通关 (Fail / NoPlay)</option>
+            <option value="noplay">⚪ NO PLAY (未游玩)</option>
+            <option value="failed">⚫ FAILED (未能通关)</option>
+            <option value="assist">🟣 ASSIST CLEAR</option>
+            <option value="easy">🟢 EASY CLEAR</option>
+            <option value="clear">🔵 CLEAR</option>
+            <option value="hard">🔴 HARD CLEAR</option>
+            <option value="exh">🟡 EX-HARD CLEAR</option>
+            <option value="fc">🌈 FULL COMBO</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>Tier内排序:</label>
+          <select id="dbm10-sort-select" onchange="onDbm10FilterChange()">
+            <option value="level_title" selected>等级 ↓ → 曲名 A-Z (默认)</option>
+            <option value="ver_desc">版本 (新→旧) → 等级 → 曲名</option>
+            <option value="ver_asc">版本 (旧→新) → 等级 → 曲名</option>
+            <option value="lamp_desc">点灯 (已点优先) → 等级 → 曲名</option>
+            <option value="lamp_asc">点灯 (未点优先) → 等级 → 曲名</option>
+          </select>
+        </div>
+
+        <div style="margin-left: auto; display: flex; gap: 0.5rem;">
+          <button class="btn-secondary btn-sm" onclick="toggleAllDbm10Tiers(true)">全部展开</button>
+          <button class="btn-secondary btn-sm" onclick="toggleAllDbm10Tiers(false)">全部折叠</button>
+        </div>
+      </div>
+
+      <!-- Tiers Container -->
+      <div id="dbm10-tiers-container" class="dbr-tiers-container">
+        <div style="text-align: center; padding: 3rem; color: var(--text-secondary);">
+          <div class="spinner"></div>
+          <div style="margin-top: 1rem;">正在加载 ☆10 DBM 难易度表数据...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: SCORE SCANNER -->
+    <section id="tab-scanner" class="tab-pane">
+      <div class="scanner-grid">
+        <!-- Left: Upload & Live Camera Area -->
+        <div>
+          <!-- Live Camera Real-time Scanner -->
+          <div class="live-camera-card" id="live-cam-card">
+            <div class="live-viewport-wrap" id="live-viewport-wrap" style="display: none;">
+              <video id="live-video" playsinline autoplay muted></video>
+              <div class="live-hud-overlay">
+                <div class="hud-top-bar">
+                  <div class="hud-status-pill">
+                    <span class="hud-dot"></span>
+                    <span>全屏实时识图 · 请横屏对准结算画面</span>
+                  </div>
+                  <div class="hud-top-actions">
+                    <button type="button" class="hud-action-btn" onclick="toggleLiveRotation()" id="btn-live-rotate" title="锁竖屏时可手动旋转取景方向">
+                      🔄 旋转: <span id="live-rot-label">自动</span>
+                    </button>
+                    <button type="button" class="hud-action-btn primary" onclick="captureLiveFrameNow()">
+                      📸 立即抓拍
+                    </button>
+                    <button type="button" class="hud-action-btn danger" onclick="stopLiveCamera()">
+                      ✕ 退出全屏
+                    </button>
+                  </div>
+                </div>
+
+                <div class="hud-target-box" id="hud-target-box">
+                  <div class="hud-corner-tag top-left">1P左侧: 血槽 / OPTION / 分数</div>
+                  <div class="hud-corner-tag top-right">2P右侧: 血槽 / OPTION / 分数</div>
+                  <div class="hud-live-readout" id="hud-live-readout">
+                    <div class="hud-readout-item">
+                      <span class="hud-readout-label">模式</span>
+                      <span class="hud-readout-val" id="hud-readout-mode">等待识别 DBM/DBR</span>
+                    </div>
+                    <div class="hud-readout-item">
+                      <span class="hud-readout-label">歌名</span>
+                      <span class="hud-readout-val" id="hud-readout-song">等待识别歌名...</span>
+                    </div>
+                    <div class="hud-readout-item">
+                      <span class="hud-readout-label">血槽真灯</span>
+                      <span class="hud-readout-val" id="hud-readout-lamp">等待锁定 Gauge</span>
+                    </div>
+                  </div>
+                  <div class="hud-corner-tag bottom-center">正下方居中: 歌名 / 难度物量 (2P视角偏左 · 1P视角偏右)</div>
+                  <div class="hud-scan-beam"></div>
+                </div>
+
+                <div class="hud-toast" id="hud-toast">
+                  <span class="hud-dot"></span> 对准机台结算画面自动锁定并存分...
+                </div>
+              </div>
+            </div>
+
+            <div style="display: flex; gap: 0.5rem; margin-bottom: 0.8rem;">
+              <button class="btn-primary" id="btn-toggle-live" onclick="toggleLiveCameraStream()" style="flex: 1; padding: 0.85rem; font-size: 1rem; font-weight: 800; display: flex; align-items: center; justify-content: center; gap: 0.5rem;">
+                <span id="live-cam-icon">🎥</span> <span id="live-cam-btn-text">开启横屏全屏实时扫码（免按拍照）</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="drop-zone" id="drop-zone">
+            <div class="drop-icon">📷</div>
+            <h3>或从手机相册读取照片 / 手动拍照</h3>
+            <p style="color: var(--text-secondary); margin-top: 0.4rem; font-size: 0.82rem;">
+              支持手机相机或相册选图；OCR 和 Gauge 分析都在浏览器本地运行，确认后仅同步成绩字段
+            </p>
+            <input type="file" id="file-input" accept="image/*" multiple style="display: none;">
+            <input type="file" id="camera-input" accept="image/*" capture="environment" style="display: none;">
+            <div style="margin-top: 0.8rem; display: flex; gap: 0.6rem; justify-content: center; flex-wrap: wrap;">
+              <button class="btn-secondary" type="button" onclick="document.getElementById('file-input').click()" style="padding: 0.55rem 1.1rem; font-weight: 700;">
+                🖼️ 从相册选图 (支持多选)
+              </button>
+              <button class="btn-secondary" type="button" onclick="document.getElementById('camera-input').click()" style="padding: 0.55rem 1.1rem;">
+                📸 手动拍单张
+              </button>
+            </div>
+          </div>
+
+          <!-- 4 Fast Test Samples provided by user -->
+          <div style="margin-top: 1rem; background-color: var(--bg-card); border: 1px solid var(--border-color); border-radius: 8px; padding: 1rem;">
+            <div style="font-size: 0.85rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 0.6rem;">
+              ⚡ 一键加载您提供的 4 张实景机台测试图：
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
+              <button class="btn-secondary" style="font-size: 0.8rem; text-align: left; padding: 0.6rem;" onclick="loadSampleImage('sample_kurenai.jpg')">
+                <b>九十九ノ恋結ビ</b><br>
+                <span style="font-size: 0.7rem; color: #00e5ff;">DBM 右M / 免盘 / 等价 E-CLEAR</span>
+              </button>
+              <button class="btn-secondary" style="font-size: 0.8rem; text-align: left; padding: 0.6rem;" onclick="loadSampleImage('sample_harmony.jpg')">
+                <b>Harmony and Lovely</b><br>
+                <span style="font-size: 0.7rem; color: #ffd700;">DBM 右M / 无免盘 / 原版 E-CLEAR</span>
+              </button>
+              <button class="btn-secondary" style="font-size: 0.8rem; text-align: left; padding: 0.6rem;" onclick="loadSampleImage('sample_android.jpg')">
+                <b>And-RoiD</b><br>
+                <span style="font-size: 0.7rem; color: #ff3333;">DBM 右M / 免盘 / 真实 H-CLEAR</span>
+              </button>
+              <button class="btn-secondary" style="font-size: 0.8rem; text-align: left; padding: 0.6rem;" onclick="loadSampleImage('sample_result.jpg')">
+                <b>BRAVE OUT</b><br>
+                <span style="font-size: 0.7rem; color: #bb86fc;">DBR 随机 / 免盘 / 等价 E-CLEAR</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="preview-container" id="preview-wrapper" style="display: none;">
+            <img id="preview-img" class="preview-img" alt="Score preview">
+          </div>
+        </div>
+
+        <!-- Right: Recognition Result & Checksum -->
+        <div>
+          <div id="scanner-placeholder" class="result-card" style="text-align: center; padding: 4rem 2rem; color: var(--text-muted);">
+            <div style="font-size: 2.5rem; margin-bottom: 1rem;">🔍</div>
+            <h3>等待本地识别成绩图</h3>
+            <p style="margin-top: 0.5rem; font-size: 0.9rem;">
+              系统将自动识别 <b>BATTLE 模式</b>、区分 <b>DBR/DBM (右M/左M)</b> 并分析血线图确定 <b>真实通关灯</b>
+            </p>
+          </div>
+
+          <div id="scanner-loading" class="result-card" style="display: none; text-align: center; padding: 4rem 2rem;">
+            <div class="spinner" style="width: 40px; height: 40px; margin-bottom: 1.5rem;"></div>
+            <h3>正在设备本地识别成绩图...</h3>
+            <p style="color: var(--text-secondary); margin-top: 0.5rem;">计算 DBR/DBM 模式与硬核数学校验</p>
+          </div>
+
+          <div id="scanner-result" class="result-card" style="display: none;">
+            <!-- Song Info Header -->
+            <div class="result-header">
+              <div class="result-title">
+                <span id="res-title">-</span>
+                <span id="res-true-lamp" class="badge-lamp lamp-easy">E-CLEAR</span>
+              </div>
+              <div class="result-artist" id="res-artist">-</div>
+
+              <!-- Badges row -->
+              <div class="badges-row">
+                <!-- Battle type badge -->
+                <span class="badge" id="res-battle-type" style="background-color: #ffd700; color: #000;">DBM (右M)</span>
+                <!-- A-SCR badge -->
+                <span class="badge" id="res-ascr-badge" style="background-color: #bb86fc; color: #000;">免盘开启</span>
+                <span class="badge badge-diff" id="res-difficulty">DP ANOTHER 11</span>
+                <span class="badge" style="background-color: rgba(255, 255, 255, 0.1);" id="res-notes">2644 NOTES</span>
+                <span class="badge" style="background-color: var(--border-color); color: var(--text-secondary);" id="res-raw-lamp">机台显示: A-CLEAR</span>
+              </div>
+            </div>
+
+            <!-- Stats Grid -->
+            <div class="score-stats-grid">
+              <div class="score-stat-box">
+                <div class="score-stat-label">EX SCORE</div>
+                <div class="score-stat-num" id="res-score" style="color: var(--accent-cyan);">-</div>
+              </div>
+              <div class="score-stat-box">
+                <div class="score-stat-label">DJ LEVEL</div>
+                <div class="score-stat-num" id="res-dj-level" style="color: var(--accent-gold);">-</div>
+              </div>
+              <div class="score-stat-box">
+                <div class="score-stat-label">达成率 / MAX</div>
+                <div class="score-stat-num" id="res-rate">-</div>
+              </div>
+            </div>
+
+            <!-- Judge Breakdown -->
+            <table class="judge-table">
+              <thead>
+                <tr>
+                  <th>判定类别</th>
+                  <th style="text-align: right;">Count</th>
+                  <th>判定类别</th>
+                  <th style="text-align: right;">Count</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span style="color: var(--accent-cyan); font-weight: bold;">PGREAT</span></td>
+                  <td class="num" id="res-pgreat">-</td>
+                  <td>BAD</td>
+                  <td class="num" id="res-bad">-</td>
+                </tr>
+                <tr>
+                  <td><span style="color: var(--accent-gold); font-weight: bold;">GREAT</span></td>
+                  <td class="num" id="res-great">-</td>
+                  <td>POOR</td>
+                  <td class="num" id="res-poor">-</td>
+                </tr>
+                <tr>
+                  <td><span style="color: var(--lamp-easy); font-weight: bold;">GOOD</span></td>
+                  <td class="num" id="res-good">-</td>
+                  <td>COMBO BREAK</td>
+                  <td class="num" id="res-combo-break">-</td>
+                </tr>
+                <tr>
+                  <td>FAST / SLOW</td>
+                  <td class="num" id="res-fast-slow" colspan="3">- / -</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div style="display: flex; gap: 0.6rem; margin-top: 0.8rem;">
+              <button class="btn-primary" id="btn-save-score" style="flex: 1;">💾 确认并存入 Battle 成绩库</button>
+              <button class="btn-secondary" id="btn-view-dashboard" onclick="document.querySelector('[data-tab=\'tab-dashboard\']').click()" style="display: none;">📊 前往战绩面板</button>
+            </div>
+
+            <!-- Tier Voting & Comment Section after scan / save -->
+            <div id="scanner-tier-vote-container" class="tier-vote-container" style="display: none;"></div>
+          </div>
+
+          <!-- Multi-Image Batch Results Feed: Displays all uploaded songs for individual review & commenting -->
+          <div id="scanner-batch-container" style="display: none; margin-top: 1rem;">
+            <div id="scanner-batch-summary" style="margin-bottom: 1rem;"></div>
+            <div id="scanner-batch-list" style="display: flex; flex-direction: column; gap: 1.2rem;"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: VOD / LIVESTREAM SCANNER -->
+    <section id="tab-vod-scanner" class="tab-pane">
+      <div class="card" style="margin-bottom: 1.5rem;">
+        <h2 style="font-size: 1.25rem; font-weight: 800; color: #fff; margin-bottom: 0.6rem; display: flex; align-items: center; gap: 0.5rem;">
+          <span>📺</span> 录播 / 直播结算画面切片存分
+        </h2>
+        <p style="color: var(--text-secondary); font-size: 0.9rem; line-height: 1.6; margin-bottom: 1.2rem;">
+          输入 YouTube 录播直播归档链接或视频地址，指定起止时间戳（如 <code>09:43:27</code> 到 <code>10:36:13</code>），系统将通过并发流切片分析与 Vision 神经网络 OCR 自动抓取期间每一首曲目的结算画面并批量入库。
+        </p>
+        
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; margin-bottom: 1.2rem;">
+          <div>
+            <label style="display: block; font-size: 0.82rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 0.4rem;">视频链接 (YouTube / VOD URL)</label>
+            <input type="text" id="vod-input-url" class="search-input" style="width: 100%; box-sizing: border-box;" placeholder="https://www.youtube.com/watch?v=..." value="https://www.youtube.com/watch?v=209woj_Kmh0">
+          </div>
+          <div style="display: flex; gap: 0.8rem;">
+            <div style="flex: 1;">
+              <label style="display: block; font-size: 0.82rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 0.4rem;">开始时间戳 (HH:MM:SS)</label>
+              <input type="text" id="vod-input-start" class="search-input" style="width: 100%; box-sizing: border-box;" placeholder="09:43:27" value="09:43:27">
+            </div>
+            <div style="flex: 1;">
+              <label style="display: block; font-size: 0.82rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 0.4rem;">结束时间戳 (HH:MM:SS)</label>
+              <input type="text" id="vod-input-end" class="search-input" style="width: 100%; box-sizing: border-box;" placeholder="10:36:13" value="10:36:13">
+            </div>
+          </div>
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem;">
+          <label style="display: flex; align-items: center; gap: 0.5rem; font-size: 0.88rem; color: #fff; cursor: pointer;">
+            <input type="checkbox" id="vod-auto-save" checked style="accent-color: var(--accent-gold); width: 16px; height: 16px;">
+            自动存入当前用户 (MAIN) 的 Battle 成绩库
+          </label>
+          <button id="btn-start-vod-scan" class="btn-primary" style="padding: 0.75rem 1.6rem; font-size: 0.95rem; font-weight: 800; display: flex; align-items: center; gap: 0.5rem;">
+            <span>🚀</span> 开始解析录播结算画面
+          </button>
+        </div>
+      </div>
+
+      <!-- Live Scan Progress Card -->
+      <div id="vod-progress-card" class="card" style="display: none; margin-bottom: 1.5rem; border-color: var(--accent-cyan);">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.6rem;">
+          <span id="vod-progress-msg" style="font-weight: 700; color: var(--accent-cyan); font-size: 0.95rem;">正在准备扫描...</span>
+          <span id="vod-progress-percent" style="font-weight: 800; color: #fff; font-size: 1.1rem;">0%</span>
+        </div>
+        <div style="width: 100%; height: 8px; background: rgba(255,255,255,0.08); border-radius: 4px; overflow: hidden; margin-bottom: 0.8rem;">
+          <div id="vod-progress-bar" style="width: 0%; height: 100%; background: linear-gradient(90deg, var(--accent-cyan), #00e676); transition: width 0.3s ease;"></div>
+        </div>
+      </div>
+
+      <!-- Results Grid -->
+      <div id="vod-results-container">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+          <h3 id="vod-results-title" style="font-size: 1.1rem; color: #fff; margin: 0;">已识别结算成绩 (0 首)</h3>
+          <button id="btn-save-all-vod" class="btn-secondary" style="display: none;">💾 全部保存至成绩库</button>
+        </div>
+        <div id="vod-results-list" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1rem;"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: SONG LIBRARY -->
+    <section id="tab-library" class="tab-pane">
+      <div class="filters-bar">
+        <input type="text" id="lib-search" class="search-input" placeholder="🔍 搜索曲名、艺术家、曲风 (支持模糊搜索)...">
+        
+        <select id="lib-tag-filter">
+          <option value="">全部标签 (全量曲库)</option>
+          <option value="ac_current" selected>街机现行 (AC 32 Pinky Crush)</option>
+          <option value="home_infinitas">家用限定 (INFINITAS)</option>
+          <option value="deleted">削除曲 (历史下架曲)</option>
+          <option value="cs_only">CS限定 (PS2独占)</option>
+        </select>
+
+        <select id="lib-level-filter">
+          <option value="">全部难度等级 (1~12)</option>
+          <option value="12">Level 12</option>
+          <option value="11">Level 11</option>
+          <option value="10">Level 10</option>
+          <option value="9">Level 9</option>
+          <option value="8">Level 8</option>
+          <option value="7">Level 7</option>
+          <option value="6">Level 6</option>
+          <option value="5">Level 5</option>
+          <option value="4">Level 4</option>
+          <option value="3">Level 3</option>
+          <option value="2">Level 2</option>
+          <option value="1">Level 1</option>
+        </select>
+
+        <select id="lib-style-filter">
+          <option value="">SP & DP 全部谱面</option>
+          <option value="SP">仅 SP (Single Play)</option>
+          <option value="DP">仅 DP (Double Play)</option>
+        </select>
+      </div>
+
+      <div class="data-table-wrapper">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>曲名 / 艺术家</th>
+              <th>版本</th>
+              <th>标签</th>
+              <th>BPM</th>
+              <th>SP 谱面难度 (Battle物量 = 2×SP)</th>
+              <th>DP 谱面难度</th>
+            </tr>
+          </thead>
+          <tbody id="library-table-body">
+            <tr>
+              <td colspan="6" style="text-align: center; padding: 2rem;">正在加载曲库数据...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1rem;">
+        <span id="lib-count-text" style="color: var(--text-secondary); font-size: 0.9rem;">显示中...</span>
+        <div style="display: flex; gap: 0.5rem;">
+          <button class="btn-secondary" id="lib-prev-btn">上一页</button>
+          <button class="btn-secondary" id="lib-next-btn">下一页</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: MOBILE APP INFO -->
+    <section id="tab-mobile" class="tab-pane">
+      <div class="result-card" style="max-width: 800px; margin: 0 auto;">
+        <h2>📱 手机移动端 (iOS & Android) 说明与接入</h2>
+        <p style="color: var(--text-secondary); margin: 0.8rem 0 1.5rem 0; line-height: 1.6;">
+          本项目配套跨平台移动端应用（工程 <code>mobile/</code> 目录），已针对 <b>Battle (DBM / DBR) 模式与免盘血线识别</b> 进行了专项算法升级。
+        </p>
+
+        <div style="background-color: rgba(0, 0, 0, 0.3); border-radius: 8px; padding: 1.2rem; margin-bottom: 1.5rem;">
+          <h3 style="color: var(--accent-cyan); margin-bottom: 0.6rem;">✨ Battle 专项识别特性</h3>
+          <ul style="padding-left: 1.5rem; line-height: 1.8; color: var(--text-primary);">
+            <li><b>自动过滤非 Battle 图</b>：相册全量扫库时自动忽略普通单双刷图，只收录 BATTLE 模式成绩。</li>
+            <li><b>精准识别 DBM (右M / 左M) 与 DBR</b>：自动区分 <code>OFF/MIR</code>、<code>MIR/OFF</code>、<code>RAN/RAN</code>。</li>
+            <li><b>真·通关灯智能研判</b>：即使开启 A-SCR（免盘）导致机台强制显示 A-CLEAR，App 也会结合血线图自动判断是否达到 <b>真实 H-CLEAR</b> 或 <b>等价 E-CLEAR</b>！</li>
+          </ul>
+        </div>
+
+        <div style="background-color: rgba(0, 0, 0, 0.3); border-radius: 8px; padding: 1.2rem;">
+          <h3 style="color: var(--accent-gold); margin-bottom: 0.6rem;">🔗 同步 API 接口地址</h3>
+          <p style="font-size: 0.9rem; color: var(--text-secondary); margin-bottom: 0.8rem;">
+            手机端填入此地址实现双向数据同步：
+          </p>
+          <code style="display: block; background: #000; padding: 0.8rem; border-radius: 6px; color: var(--accent-cyan); font-size: 1rem;">
+            http://&lt;你的电脑局域网IP&gt;:8080/api
+          </code>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal: Song Detail & Quick Lamp Update -->
+  <div class="modal-backdrop" id="dbr-modal" style="display: none;" onclick="closeDbrModal(event)">
+    <div class="modal-dialog" onclick="event.stopPropagation()">
+      <div class="modal-header">
+        <div>
+          <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+            <span class="modal-tier-badge" id="modal-tier-badge">ЯЯ3</span>
+            <div id="modal-mode-toggle" class="modal-mode-toggle" style="display: none;">
+              <button type="button" class="modal-toggle-btn" id="modal-switch-dbr-btn" onclick="switchModalContext('DBR')">DBR 表</button>
+              <button type="button" class="modal-toggle-btn" id="modal-switch-dbm-btn" onclick="switchModalContext('DBM')">DBM 表</button>
+            </div>
+          </div>
+          <h2 id="modal-song-title" style="margin-top: 0.3rem;">Song Title</h2>
+          <div id="modal-song-meta" style="color: var(--text-secondary); font-size: 0.85rem; margin-top: 0.2rem;">
+            Artist · Genre · Version
+          </div>
+        </div>
+        <button class="modal-close-btn" onclick="closeDbrModal()">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="modal-info-grid">
+          <div class="modal-info-box">
+            <span class="info-label">谱面难度 / 标级</span>
+            <span class="info-val" id="modal-diff-level">ANOTHER ☆10</span>
+          </div>
+          <div class="modal-info-box">
+            <span class="info-label">总音符</span>
+            <span class="info-val" id="modal-notes-count">2000 notes</span>
+          </div>
+          <div class="modal-info-box">
+            <span class="info-label">当前 DBR 点灯状态</span>
+            <span class="info-val" id="modal-current-lamp"><span class="lamp-pill noplay">NO PLAY</span></span>
+          </div>
+          <div class="modal-info-box" style="grid-column: span 2;">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <span class="info-label">成绩与分数记录 (仅靠照片实录)</span>
+              <span id="modal-source-pill"></span>
+            </div>
+            <div id="modal-current-score" style="margin-top: 0.2rem; font-size: 1.05rem;">-</div>
+            <div id="modal-source-desc" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.2rem;"></div>
+          </div>
+        </div>
+
+        <!-- Direct Score Scanning Section in Modal -->
+        <div class="modal-scan-box" id="modal-scan-box">
+          <div class="modal-scan-header">
+            <span style="font-weight: 700; font-size: 0.85rem; color: var(--accent-cyan); display: flex; align-items: center; gap: 0.35rem;">
+              <span>📷 拍照识别 / 扫图存分</span>
+              <span style="font-size: 0.72rem; color: var(--text-muted); font-weight: normal;">(支持截图粘贴 Ctrl+V / 拖拽)</span>
+            </span>
+            <button id="modal-view-photo-btn" class="btn-secondary modal-small-btn" style="display: none;" onclick="viewCurrentModalPhoto()">
+              🔍 查看已有原图
+            </button>
+          </div>
+
+          <input type="file" id="modal-camera-input" accept="image/*" capture="environment" style="display: none;" onchange="if(this.files &amp;&amp; this.files[0]) handleModalScanFile(this.files[0])">
+          <input type="file" id="modal-file-input" accept="image/*" style="display: none;" onchange="if(this.files &amp;&amp; this.files[0]) handleModalScanFile(this.files[0])">
+
+          <div class="modal-scan-actions">
+            <button type="button" class="btn-primary modal-scan-btn" onclick="document.getElementById('modal-camera-input').click()">
+              📸 拍照扫分
+            </button>
+            <button type="button" class="btn-secondary modal-scan-btn" onclick="document.getElementById('modal-file-input').click()">
+              🖼️ 选图识别
+            </button>
+            <button type="button" class="btn-secondary modal-scan-btn" onclick="startLiveScanFromModal()" title="全屏摄像头实时对准扫屏">
+              📹 实时扫屏
+            </button>
+          </div>
+          <p style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.35rem;">
+            图片只在当前设备本地识别；确认后仅同步成绩字段。
+          </p>
+
+          <div id="modal-scan-status" style="display: none;"></div>
+        </div>
+
+        <div style="margin-top: 1.3rem;">
+          <h4 style="margin-bottom: 0.6rem; color: var(--text-primary); display: flex; align-items: center; justify-content: space-between;">
+            <span>⚡ 手动点灯 (点击即修改通关状态)</span>
+            <span style="font-size: 0.75rem; color: var(--text-muted); font-weight: normal;">无需输入分数 · 分数只靠照片识别记录</span>
+          </h4>
+          <div class="quick-lamp-grid">
+            <button class="btn-lamp-opt fc" onclick="setQuickLamp('FC')">🌈 FULL COMBO</button>
+            <button class="btn-lamp-opt exh" onclick="setQuickLamp('EXH')">🟡 EX-HARD</button>
+            <button class="btn-lamp-opt hard" onclick="setQuickLamp('H-CLEAR')">🔴 HARD CLEAR</button>
+            <button class="btn-lamp-opt clear" onclick="setQuickLamp('CLEAR')">🔵 CLEAR</button>
+            <button class="btn-lamp-opt easy" onclick="setQuickLamp('E-CLEAR')">🟢 EASY CLEAR</button>
+            <button class="btn-lamp-opt assist" onclick="setQuickLamp('A-CLEAR')">🟣 ASSIST CLEAR</button>
+            <button class="btn-lamp-opt failed" onclick="setQuickLamp('FAILED')">⚫ FAILED</button>
+            <button class="btn-lamp-opt noplay" onclick="setQuickLamp('NO_PLAY')">⚪ 清除成绩 (NO PLAY)</button>
+          </div>
+        </div>
+
+        <!-- Tier Voting & Comment Section inside Modal -->
+        <div id="modal-tier-vote-container" class="tier-vote-container"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Score Photo Viewer -->
+  <div class="modal-backdrop" id="photo-modal" style="display: none;" onclick="closePhotoModal(event)">
+    <div class="modal-dialog" style="max-width: 820px; text-align: center;" onclick="event.stopPropagation()">
+      <div class="modal-header">
+        <h3 id="photo-modal-title" style="margin: 0; font-size: 1.1rem; color: var(--accent-cyan);">📷 成绩结算截图凭证</h3>
+        <button class="modal-close-btn" onclick="closePhotoModal()">✕</button>
+      </div>
+      <div class="modal-body" style="padding: 1rem;">
+        <img id="photo-modal-img" src="" alt="Score Proof" style="max-width: 100%; max-height: 75vh; border-radius: 8px; border: 1px solid var(--border-color); object-fit: contain;">
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: User Switch / Create -->
+  <div class="modal-backdrop" id="user-modal" style="display: none;" onclick="closeUserModal(event)">
+    <div class="modal-dialog user-modal-dialog" onclick="event.stopPropagation()">
+      <div class="modal-header">
+        <div>
+          <h2 style="font-size: 1.2rem;">👤 切换 / 注册玩家 (多用户)</h2>
+          <div style="color: var(--text-secondary); font-size: 0.82rem; margin-top: 0.2rem;">
+            每个玩家拥有完全独立的 DBR/DBM 点灯数据与成绩记录
+          </div>
+        </div>
+        <button class="modal-close-btn" onclick="closeUserModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="user-list-section">
+          <div style="font-size: 0.85rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 0.6rem;">
+            选择当前设备玩家:
+          </div>
+          <div id="user-list-container" class="user-list-grid">
+            <!-- Dynamically populated -->
+          </div>
+        </div>
+
+        <div style="margin-top: 1.2rem; padding-top: 1.2rem; border-top: 1px solid var(--border-color);">
+          <div style="font-size: 0.85rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 0.4rem;">
+            ➕ 注册新玩家 (输入 DJ NAME):
+          </div>
+          <div style="display: flex; gap: 0.5rem;">
+            <input type="text" id="input-new-djname" class="search-input" placeholder="例如: TAKA 或 KAN" maxlength="16" style="flex: 1;">
+            <button class="btn-primary" onclick="handleCreateUser()" style="white-space: nowrap;">创建并登录</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Tier Change Log Modal -->
+  <div class="modal-backdrop" id="changelog-modal" style="display: none;" onclick="closeChangeLogModal(event)">
+    <div class="modal-dialog changelog-dialog" onclick="event.stopPropagation()">
+      <div class="modal-header">
+        <div>
+          <span class="changelog-badge-tag" id="changelog-table-badge">DBR 难易度表</span>
+          <h2 style="margin: 0.35rem 0 0 0; font-size: 1.25rem; display: flex; align-items: center; gap: 0.5rem;">
+            <span>📜 定级变更日志</span>
+            <span style="font-size: 0.8rem; font-weight: normal; color: var(--text-muted);">(Change Log)</span>
+          </h2>
+          <div id="changelog-meta-summary" style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.25rem;">
+            共计 0 条定级变更
+          </div>
+        </div>
+        <button class="modal-close-btn" onclick="closeChangeLogModal()">✕</button>
+      </div>
+
+      <div class="modal-body" style="padding: 1.1rem;">
+        <!-- Filter and Search Toolbar in ChangeLog Modal -->
+        <div class="changelog-toolbar">
+          <div class="changelog-search-wrap">
+            <input type="text" id="changelog-search-input" class="search-input" placeholder="🔍 快速搜索曲名 / 评级..." oninput="onFilterChangeLog()">
+            <button class="btn-clear-search" id="changelog-clear-search" onclick="clearChangeLogSearch()" style="display: none;">✕</button>
+          </div>
+          <div class="changelog-actions">
+            <button class="btn-secondary btn-sm" onclick="toggleAllChangeLogItems(true)">全部展开评语</button>
+            <button class="btn-secondary btn-sm" onclick="toggleAllChangeLogItems(false)">全部折叠</button>
+          </div>
+        </div>
+
+        <!-- Timeline / Change log container -->
+        <div id="changelog-list-container" class="changelog-list-container">
+          <div style="text-align: center; padding: 2rem; color: var(--text-muted);">
+            正在加载定级变更记录...
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Bingo Generator & JavaScript Exporter -->
+  <div class="modal-backdrop" id="bingo-modal" style="display: none;" onclick="closeBingoModal(event)">
+    <div class="modal-dialog bingo-modal-dialog" onclick="event.stopPropagation()">
+      <div class="modal-header">
+        <div>
+          <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+            <span class="modal-tier-badge" id="bingo-modal-tier-badge">DBR · ЯЯ1</span>
+            <span class="bingo-sp-badge">SP 模式谱面 (Battle可见)</span>
+          </div>
+          <h2 id="bingo-modal-title" style="margin-top: 0.35rem; font-size: 1.25rem; display: flex; align-items: center; gap: 0.45rem;">
+            <span>🎲 创建 Bingo 随机选曲 &amp; 官网一键脚本</span>
+          </h2>
+          <div id="bingo-modal-subtitle" style="color: var(--text-secondary); font-size: 0.82rem; margin-top: 0.2rem;">
+            从该难度档位随机抽取街机现行可玩的 SP 谱面，一键生成官网 Bingo 自动填写 JavaScript
+          </div>
+        </div>
+        <button class="modal-close-btn" onclick="closeBingoModal()">✕</button>
+      </div>
+
+      <div class="modal-body bingo-modal-body">
+        <!-- Step 1: Configuration Controls -->
+        <div class="bingo-config-panel">
+          <div class="bingo-config-grid">
+            <!-- Song Count (9 / 16 / 25) -->
+            <div class="bingo-field-group">
+              <label class="bingo-field-label">1. 歌曲数 (Bingo 规格)</label>
+              <div class="bingo-size-pills" id="bingo-size-pills">
+                <button type="button" class="bingo-size-pill" data-size="9" onclick="selectBingoSize(9)">3×3 (9首)</button>
+                <button type="button" class="bingo-size-pill" data-size="16" onclick="selectBingoSize(16)">4×4 (16首)</button>
+                <button type="button" class="bingo-size-pill active" data-size="25" onclick="selectBingoSize(25)">5×5 (25首)</button>
+              </div>
+            </div>
+
+            <!-- Range: Level (Default: 不限) -->
+            <div class="bingo-field-group">
+              <label class="bingo-field-label" for="bingo-filter-level">2. 范围 — 等级</label>
+              <select id="bingo-filter-level" class="bingo-select" onchange="onBingoFilterChange()">
+                <option value="" selected>不限 (全部等级)</option>
+                <option value="10">☆10</option>
+                <option value="9">☆9</option>
+                <option value="8">☆8</option>
+                <option value="7">☆7</option>
+              </select>
+            </div>
+
+            <!-- Range: ClearType / Current Lamp in Table (Default: 未游玩) -->
+            <div class="bingo-field-group">
+              <label class="bingo-field-label" for="bingo-filter-lamp">3. 范围 — ClearType (表内状态)</label>
+              <select id="bingo-filter-lamp" class="bingo-select" onchange="onBingoFilterChange()">
+                <option value="NO_PLAY" selected>⚪ 未游玩 (NO PLAY)</option>
+                <option value="">🌐 不限 (全部曲目)</option>
+                <option value="NOT_GREEN">❌ 未绿灯 (NO PLAY / FAIL / ASSIST)</option>
+                <option value="NOT_CLEARED">⚫ 未通关 (NO PLAY / FAILED)</option>
+                <option value="FAILED">⚫ FAILED (未能通关)</option>
+                <option value="A-CLEAR">🟣 ASSIST CLEAR</option>
+                <option value="E-CLEAR">🟢 EASY CLEAR</option>
+                <option value="CLEAR">🔵 CLEAR</option>
+                <option value="H-CLEAR">🔴 HARD CLEAR</option>
+                <option value="EXH">🟡 EX-HARD CLEAR</option>
+                <option value="FC">🌈 FULL COMBO</option>
+              </select>
+            </div>
+
+            <!-- Eagate Target Clear Type to submit on official site -->
+            <div class="bingo-field-group">
+              <label class="bingo-field-label" for="bingo-target-cleartype">4. 官网 Bingo 设定目标灯</label>
+              <select id="bingo-target-cleartype" class="bingo-select" onchange="onBingoTargetClearTypeChange()">
+                <option value="4" selected>CLEAR (官网默认)</option>
+                <option value="3">EASY CLEAR</option>
+                <option value="2">ASSIST CLEAR</option>
+                <option value="5">HARD CLEAR</option>
+                <option value="6">EX HARD CLEAR</option>
+                <option value="7">FULLCOMBO CLEAR</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="bingo-config-actions">
+            <div class="bingo-pool-info">
+              <span id="bingo-pool-count-badge" class="bingo-pool-badge">符合条件候选: 0 首</span>
+              <label class="checkbox-label" title="当该档位符合筛选的歌曲不足 9/16/25 首时，自动从同档其他曲目或相邻档位补齐">
+                <input type="checkbox" id="bingo-auto-supplement" checked onchange="onBingoFilterChange()">
+                <span>不足时自动补齐曲目数</span>
+              </label>
+            </div>
+            <button type="button" class="btn-primary bingo-generate-btn" onclick="generateBingoCardAndScript()">
+              🎲 随机生成 Bingo 与脚本
+            </button>
+          </div>
+        </div>
+
+        <!-- Step 2: Visual Bingo Grid Preview -->
+        <div class="bingo-preview-section" id="bingo-preview-section">
+          <div class="bingo-section-header">
+            <span class="bingo-section-title" id="bingo-preview-title">📋 已随机抽取歌单预览 (0 首)</span>
+            <span style="font-size: 0.76rem; color: var(--text-muted);">再次点击上方「随机生成」可重新洗牌抽歌</span>
+          </div>
+          <div class="bingo-preview-grid size-25" id="bingo-preview-grid">
+            <!-- Populated by JS -->
+          </div>
+        </div>
+
+        <!-- Step 3: Bottom JavaScript Copy Box -->
+        <div class="bingo-js-footer" id="bingo-js-footer">
+          <div class="bingo-js-header">
+            <div>
+              <div class="bingo-section-title" style="color: var(--accent-cyan);">
+                💻 官网一键创建 Bingo 代码（桌面 Console / iPhone Safari 通用）
+              </div>
+              <div style="font-size: 0.76rem; color: var(--text-secondary); margin-top: 2px;">
+                打开 <a href="https://p.eagate.573.jp/game/2dx/34/rival/bingo/card_create.html" target="_blank" rel="noopener" style="color: var(--accent-gold); text-decoration: underline;">官网 Bingo 创建页面 ↗</a>：电脑按 <b>F12 -> Console</b> 粘贴回车；手机 Safari 用 <b>书签</b> 或 <b>快捷指令</b> 直接运行！
+              </div>
+            </div>
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+              <button type="button" class="btn-primary bingo-copy-btn" id="btn-copy-bingo-js" onclick="copyBingoJavascript()">
+                💻 复制电脑版 JS
+              </button>
+              <button type="button" class="btn-primary bingo-copy-btn" id="btn-copy-bingo-safari" onclick="copyBingoSafariBookmarklet()" style="background: linear-gradient(135deg, #f59e0b, #ec4899);">
+                📱 复制 Safari 书签版
+              </button>
+            </div>
+          </div>
+          <div style="font-size: 0.72rem; color: var(--text-muted); background: rgba(0, 229, 255, 0.06); border: 1px solid rgba(0, 229, 255, 0.16); border-radius: 6px; padding: 0.45rem 0.65rem; margin-bottom: 0.45rem; line-height: 1.5;">
+            <b>📱 iPhone Safari 用法（二选一）：</b><br>
+            ① <b>书签法（免装任何 App）</b>：点右侧「📱 复制 Safari 书签版」→ 在 Safari 把任意网页添加为书签（如叫 <code>生成Bingo</code>）→ 编辑该书签把网址替换为剪贴板内容 → 在官网 <code>card_create.html</code> 点一下该书签即自动跑完！<br>
+            ② <b>快捷指令法（最爽，以后免改书签）</b>：在「快捷指令」新建指令：添加操作 <code>获取剪贴板</code> → <code>在 Safari 网页上运行 JavaScript</code>（把脚本内容改为变量「剪贴板」，并开启「在共享表单中显示」）。以后点「💻 复制电脑版 JS」，切到官网页面点底部 <b>分享 → 运行该快捷指令</b> 即可！
+          </div>
+          <textarea id="bingo-js-output" class="bingo-js-textarea" onfocus="this.select()" onclick="this.select()" placeholder="点击「随机生成 Bingo 与脚本」后在此生成 JavaScript 代码..."></textarea>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/vendor/tesseract/tesseract.min.js"></script>
+  <script src="/local-recognition.js?v=20261128_cb_fs_v8"></script>
+  <script src="/app.js?v=20261128_local_ocr_v14"></script>
+</body>
+</html>

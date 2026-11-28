@@ -1,0 +1,3 @@
+"""
+Asset package initialization.
+"""

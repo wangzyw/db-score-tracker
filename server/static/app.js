@@ -1,0 +1,5521 @@
+// IIDX Score Scanner Client App (Battle DBM / DBR Specialized)
+
+let currentRecognizedData = null;
+let libraryOffset = 0;
+const libraryLimit = 30;
+let currentBattleFilter = "";
+
+// ----------------- USER MANAGEMENT (MULTI-USER) -----------------
+function getCurrentUserId() {
+  const uid = localStorage.getItem("iidx_user_id");
+  return uid ? parseInt(uid) : 1;
+}
+
+function getCurrentDjName() {
+  return localStorage.getItem("iidx_dj_name") || "MAIN";
+}
+
+function setCurrentUser(id, name) {
+  localStorage.setItem("iidx_user_id", id);
+  localStorage.setItem("iidx_dj_name", name);
+  updateUserDisplay();
+  // Reload all active views with fresh user data
+  loadScores();
+  currentDbrData = null;
+  currentDbm9Data = null;
+  currentDbm10Data = null;
+  const activeTab = document.querySelector(".tab-pane.active")?.id;
+  if (activeTab === "tab-dbr") loadDbrTable();
+  else if (activeTab === "tab-dbm9") loadDbm9Table();
+  else if (activeTab === "tab-dbm10") loadDbm10Table();
+}
+
+function updateUserDisplay() {
+  const nameEl = document.getElementById("display-user-name");
+  if (nameEl) nameEl.innerText = getCurrentDjName();
+}
+
+async function openUserModal() {
+  const modal = document.getElementById("user-modal");
+  const container = document.getElementById("user-list-container");
+  modal.style.display = "flex";
+  container.innerHTML = `<div style="text-align:center; padding: 1.5rem; color: var(--text-muted);"><div class="spinner" style="width:24px;height:24px;margin: 0 auto 0.5rem;"></div>正在同步玩家名录...</div>`;
+
+  try {
+    const res = await fetch("/api/users");
+    const data = await res.json();
+    const currentUid = getCurrentUserId();
+
+    container.innerHTML = (data.users || []).map(u => {
+      const isCur = u.id === currentUid;
+      return `
+        <div class="user-list-item ${isCur ? 'active' : ''}" onclick="selectUser(${u.id}, '${u.dj_name.replace(/'/g, "\\'")}')">
+          <div style="display:flex; align-items:center; gap: 0.7rem;">
+            <div class="user-avatar-tag">DJ</div>
+            <div>
+              <div style="font-weight: 800; font-size: 1.05rem; color: ${isCur ? 'var(--accent-cyan)' : 'var(--text-primary)'};">${u.dj_name}</div>
+              <div style="font-size: 0.72rem; color: var(--text-muted);">注册: ${u.created_at ? u.created_at.slice(0, 10) : '-'}</div>
+            </div>
+          </div>
+          ${isCur ? `<span class="badge" style="background: rgba(0,229,255,0.2); color: var(--accent-cyan); border: 1px solid var(--accent-cyan);">当前使用中</span>` : `<span style="font-size: 0.8rem; color: var(--text-secondary);">点击切换 ➔</span>`}
+        </div>
+      `;
+    }).join("");
+  } catch (e) {
+    container.innerHTML = `<div style="color: #ff5252; padding: 1rem;">获取用户列表失败: ${e}</div>`;
+  }
+}
+
+function closeUserModal(e) {
+  if (e && e.target && e.target.id !== "user-modal" && !e.target.classList.contains("modal-close-btn")) return;
+  document.getElementById("user-modal").style.display = "none";
+}
+
+function selectUser(id, name) {
+  setCurrentUser(id, name);
+  closeUserModal();
+}
+
+async function handleCreateUser() {
+  const input = document.getElementById("input-new-djname");
+  const name = input.value.trim().toUpperCase();
+  if (!name) {
+    alert("请输入 DJ NAME");
+    return;
+  }
+  try {
+    const res = await fetch("/api/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dj_name: name })
+    });
+    const data = await res.json();
+    if (data.success && data.user) {
+      input.value = "";
+      setCurrentUser(data.user.id, data.user.dj_name);
+      closeUserModal();
+      alert(`🎉 已成功创建并切换至玩家【${data.user.dj_name}】！`);
+    } else {
+      alert("创建失败: " + (data.detail || data.message || "未知错误"));
+    }
+  } catch (e) {
+    alert("网络错误: " + e);
+  }
+}
+
+let isLibraryLoaded = false;
+
+document.addEventListener("DOMContentLoaded", () => {
+  updateUserDisplay();
+  setupTabs();
+  setupDropZone();
+  setupLibraryFilters();
+  setupModalScanEvents();
+  loadScores();
+});
+
+// Tab Navigation
+function setupTabs() {
+  document.querySelectorAll(".nav-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+      btn.classList.add("active");
+      const tabId = btn.getAttribute("data-tab");
+      document.getElementById(tabId).classList.add("active");
+
+      // Auto stop camera if switching away from scanner
+      if (tabId !== "tab-scanner" && typeof isLiveScanningActive !== "undefined" && isLiveScanningActive) {
+        stopLiveCamera();
+      }
+
+      if (tabId === "tab-dbr" && !currentDbrData) {
+        loadDbrTable();
+      }
+      if (tabId === "tab-dbm9" && !currentDbm9Data) {
+        loadDbm9Table();
+      }
+      if (tabId === "tab-dbm10" && !currentDbm10Data) {
+        loadDbm10Table();
+      }
+      if (tabId === "tab-library" && !isLibraryLoaded) {
+        isLibraryLoaded = true;
+        loadLibrary();
+      }
+    });
+  });
+}
+
+// ----------------- TAB 1: SCORES & DASHBOARD -----------------
+let currentSourceFilter = ""; // "" (全部), "photo" (仅照片实录), "manual" (仅手动点灯)
+
+function filterBattleType(type) {
+  currentBattleFilter = type;
+  document.getElementById("filter-battle-all").className = "btn-secondary" + (type === "" ? " active" : "");
+  document.getElementById("filter-battle-dbm").className = "btn-secondary" + (type === "DBM" ? " active" : "");
+  document.getElementById("filter-battle-dbr").className = "btn-secondary" + (type === "DBR" ? " active" : "");
+  loadScores();
+}
+
+function filterScoreSource(src) {
+  currentSourceFilter = src;
+  document.getElementById("filter-source-all").className = "btn-secondary" + (src === "" ? " active" : "");
+  document.getElementById("filter-source-photo").className = "btn-secondary" + (src === "photo" ? " active" : "");
+  const streamBtn = document.getElementById("filter-source-streaming");
+  if (streamBtn) streamBtn.className = "btn-secondary" + (src === "streaming" ? " active" : "");
+  document.getElementById("filter-source-manual").className = "btn-secondary" + (src === "manual" ? " active" : "");
+  loadScores();
+}
+
+async function loadScores() {
+  try {
+    const uid = getCurrentUserId();
+    let url = `/api/scores?user_id=${uid}`;
+    if (currentBattleFilter) url += `&battle_type=${encodeURIComponent(currentBattleFilter)}`;
+    if (currentSourceFilter) url += `&source=${encodeURIComponent(currentSourceFilter)}`;
+    const res = await fetch(url);
+    const data = await res.json();
+    renderScores(data.scores || []);
+    updateDashboardStats(data.scores || []);
+  } catch (e) {
+    console.error("Failed to load scores:", e);
+  }
+}
+
+function updateDashboardStats(scores) {
+  document.getElementById("stat-total-scores").innerText = scores.length;
+  let dbmCount = 0;
+  let dbrCount = 0;
+  let photoCount = 0;
+  let streamingCount = 0;
+  let manualCount = 0;
+  const lampCounts = { HARD: 0, EASY: 0, ASSIST: 0 };
+
+  scores.forEach(s => {
+    if (s.battle_type === "DBM") dbmCount++;
+    else if (s.battle_type === "DBR") dbrCount++;
+
+    const isStreaming = s.source === "streaming" || s.is_streaming || (typeof s.image_path === "string" && s.image_path.startsWith("stream:"));
+    const isPhoto = (s.source === "photo" || Boolean(s.image_path)) && !isStreaming;
+
+    if (isStreaming) {
+      streamingCount++;
+    } else if (isPhoto) {
+      photoCount++;
+    } else {
+      manualCount++;
+    }
+
+    const lamp = (s.true_lamp || s.clear_lamp || "").toUpperCase();
+    if (lamp.includes("HARD") || lamp.includes("H-CLEAR")) lampCounts.HARD++;
+    else if (lamp.includes("EASY") || lamp.includes("E-CLEAR") || lamp.includes("CLEAR")) lampCounts.EASY++;
+    else if (lamp.includes("ASSIST") || lamp.includes("A-CLEAR")) lampCounts.ASSIST++;
+  });
+
+  document.getElementById("stat-dbm").innerText = dbmCount;
+  document.getElementById("stat-dbr").innerText = dbrCount;
+  const photoEl = document.getElementById("stat-photo-scores");
+  if (photoEl) photoEl.innerText = photoCount;
+  const streamEl = document.getElementById("stat-streaming-scores");
+  if (streamEl) streamEl.innerText = streamingCount;
+  const manualEl = document.getElementById("stat-manual-lamps");
+  if (manualEl) manualEl.innerText = manualCount;
+
+  document.getElementById("stat-hard").innerText = lampCounts.HARD;
+  document.getElementById("stat-easy").innerText = lampCounts.EASY;
+  document.getElementById("stat-assist").innerText = lampCounts.ASSIST;
+}
+
+let currentScoresList = [];
+
+function canonicalLamp(lamp) {
+  if (!lamp) return "NO_PLAY";
+  const u = String(lamp).trim().toUpperCase();
+  if (u === "FC" || u.includes("FULL")) return "FC";
+  if (u === "EXH" || u.includes("EX HARD") || u.includes("EX-HARD")) return "EXH";
+  if (u === "H-CLEAR" || u.includes("HARD")) return "H-CLEAR";
+  if (u === "CLEAR" || u === "NORMAL") return "CLEAR";
+  if (u === "E-CLEAR" || u.includes("EASY") || u.includes("E-CLR")) return "E-CLEAR";
+  if (u === "A-CLEAR" || u.includes("ASSIST") || u.includes("A-CLR")) return "A-CLEAR";
+  if (u === "FAILED" || u.includes("FAIL")) return "FAILED";
+  return "NO_PLAY";
+}
+
+function openSongModalFromScore(scoreId) {
+  const s = (currentScoresList || []).find(item => item.id === scoreId);
+  if (!s) return;
+
+  const isDbm = (s.battle_type === "DBM") || (!s.battle_type && s.dbm_tier && s.dbm_tier !== "未划分");
+  const diff = s.difficulty || "ANOTHER";
+  const diffChar = diff.slice(0, 1);
+  const chartId = s.song_id ? `${s.song_id}(${diffChar})` : `#${s.chart_id || s.id}`;
+  const rawTitle = s.raw_title || s.base_title || s.title;
+  const spNotes = s.sp_notes || (s.notes ? Math.floor(s.notes / 2) : 0);
+
+  const chart = {
+    id: chartId,
+    chart_id: s.chart_id,
+    song_id: s.song_id,
+    music_id: s.song_id,
+    chart_code: chartId,
+    song_key: s.song_key,
+    version: s.version,
+    version_name: s.version_name,
+    song_title: s.title,
+    base_title: s.base_title,
+    subtitle: s.subtitle || "",
+    difficulty: diff,
+    level: s.level,
+    notes: spNotes,
+    raw_title: rawTitle,
+    dbr_tier: s.dbr_tier,
+    dbr_chapter: s.dbr_chapter,
+    dbm_tier: s.dbm_tier,
+    dbm_table: s.dbm_table,
+    dbm_label: s.dbm_label,
+    lamp: canonicalLamp(s.true_lamp || s.clear_lamp),
+    score: s.score,
+    score_rate: s.score_rate,
+    dj_level: s.dj_level,
+    image_path: s.image_path,
+    source: s.source,
+    is_streaming: s.is_streaming,
+    has_image: s.has_image,
+    is_manual: s.is_manual,
+    played_at: s.played_at,
+    battle_type: isDbm ? "DBM" : "DBR"
+  };
+
+  if (isDbm) {
+    const tier = {
+      tier: s.dbm_tier || "未划分",
+      table_name: s.dbm_table || (s.level ? `☆${s.level} DBM 难易度表` : "DBM 难易度表")
+    };
+    openDbmModal(chart, tier);
+  } else {
+    const tier = {
+      tier: s.dbr_tier || "未划分",
+      chapter: s.dbr_chapter || "未划分"
+    };
+    openDbrModal(chart, tier);
+  }
+}
+
+function calcDjLevel(score, maxEx) {
+  if (!score || score <= 0 || !maxEx || maxEx <= 0) return null;
+  if (score >= Math.ceil((maxEx * 8) / 9)) return "AAA";
+  if (score >= Math.ceil((maxEx * 7) / 9)) return "AA";
+  if (score >= Math.ceil((maxEx * 6) / 9)) return "A";
+  if (score >= Math.ceil((maxEx * 5) / 9)) return "B";
+  if (score >= Math.ceil((maxEx * 4) / 9)) return "C";
+  if (score >= Math.ceil((maxEx * 3) / 9)) return "D";
+  if (score >= Math.ceil((maxEx * 2) / 9)) return "E";
+  return "F";
+}
+
+function formatDjLevelDiff(score, maxEx) {
+  if (!score || score <= 0 || !maxEx || maxEx <= 0) return null;
+  const thresholds = [
+    { name: "MAX", val: maxEx },
+    { name: "AAA", val: Math.ceil((maxEx * 8) / 9) },
+    { name: "AA",  val: Math.ceil((maxEx * 7) / 9) },
+    { name: "A",   val: Math.ceil((maxEx * 6) / 9) },
+    { name: "B",   val: Math.ceil((maxEx * 5) / 9) },
+    { name: "C",   val: Math.ceil((maxEx * 4) / 9) },
+    { name: "D",   val: Math.ceil((maxEx * 3) / 9) },
+    { name: "E",   val: Math.ceil((maxEx * 2) / 9) },
+    { name: "F",   val: 0 }
+  ];
+
+  let best = thresholds[0];
+  let bestAbs = Math.abs(score - best.val);
+  for (let i = 1; i < thresholds.length; i++) {
+    const t = thresholds[i];
+    const absDiff = Math.abs(score - t.val);
+    if (absDiff < bestAbs) {
+      best = t;
+      bestAbs = absDiff;
+    }
+  }
+
+  if (best.name === "MAX") {
+    return `MAX-${Math.max(0, maxEx - score)}`;
+  }
+  const diff = score - best.val;
+  const sign = diff >= 0 ? "+" : "-";
+  return `${best.name}${sign}${Math.abs(diff)}`;
+}
+
+function renderScores(scores) {
+  currentScoresList = scores || [];
+  const tbody = document.getElementById("scores-table-body");
+  if (!scores || scores.length === 0) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="10" style="text-align: center; color: var(--text-muted); padding: 2rem;">
+          暂无符合筛选条件的存分记录
+        </td>
+      </tr>
+    `;
+    return;
+  }
+
+  tbody.innerHTML = scores.map(s => {
+    const lampClass = getLampBadgeClass(s.true_lamp || s.clear_lamp);
+    const dateStr = s.played_at ? s.played_at.slice(0, 16).replace("T", " ") : "-";
+    const ascrTag = s.has_ascr
+      ? `<span class="badge equiv-ascr-badge" style="background: rgba(187, 134, 252, 0.2); color: #bb86fc;">免盘开启</span>`
+      : `<span class="badge equiv-ascr-badge" style="background: rgba(0, 230, 118, 0.2); color: #00e676;">无免盘</span>`;
+
+    const battleBadgeColor = s.battle_type === "DBM" ? "#ffd700" : (s.battle_type === "DP" ? "#ff79c6" : "#00e5ff");
+    const battleBadgeText = s.battle_type === "DP" ? "普通 DP" : (s.battle_type || "DBM");
+    const isStreaming = s.source === "streaming" || (typeof s.image_path === "string" && s.image_path.startsWith("stream:"));
+    const isPhoto = (s.source === "photo" || Boolean(s.image_path)) && !isStreaming;
+    const isLocalPhoto = typeof s.image_path === "string" && s.image_path.startsWith("local://");
+    const hasPhotoFile = Boolean(s.image_path) && !isStreaming && !isLocalPhoto;
+
+    let sourceBadge = `<span class="badge-source-manual">⚡ 手动点灯</span>`;
+    if (isStreaming) {
+      sourceBadge = `<span class="badge-source-streaming">🎥 直播流识别</span>`;
+    } else if (isPhoto) {
+      if (hasPhotoFile) {
+        sourceBadge = `<button class="badge-source-photo" onclick="openPhotoModal('${s.image_path}', '${escapeHtml(s.title)}')">📷 照片实录</button>`;
+      } else if (isLocalPhoto) {
+        sourceBadge = `<span class="badge-source-photo">📱 设备本地识别</span>`;
+      } else {
+        sourceBadge = `<span class="badge-source-photo">📷 照片实录</span>`;
+      }
+    }
+
+    const hasScore = Boolean(s.score && s.score > 0);
+    const scoreDisplay = hasScore
+      ? `<b style="color: var(--text-primary); font-size: 1.05rem;">${s.score}</b> <span style="font-size: 0.8rem; color: var(--text-secondary);">/ ${s.max_ex || "-"}</span>`
+      : `<span style="color: var(--text-muted); font-size: 0.85rem;">- (仅点灯)</span>`;
+
+    const hasBadPoor = (s.bad !== null && s.bad !== undefined) && (s.poor !== null && s.poor !== undefined);
+    const bpVal = hasBadPoor
+      ? (Number(s.bad) + Number(s.poor))
+      : ((s.miss_count !== null && s.miss_count !== undefined) ? Number(s.miss_count) : null);
+    const cbVal = (s.combo_break !== null && s.combo_break !== undefined) ? Number(s.combo_break) : null;
+    let bpCbDisplay = `<span style="color: var(--text-muted);">-</span>`;
+    if (bpVal !== null && cbVal !== null) {
+      bpCbDisplay = `<b style="color: var(--text-primary);">${bpVal}</b> <span style="color: var(--text-secondary); font-size: 0.85rem;">(${cbVal})</span>`;
+    } else if (bpVal !== null) {
+      bpCbDisplay = `<b style="color: var(--text-primary);">${bpVal}</b> <span style="color: var(--text-muted); font-size: 0.85rem;">(-)</span>`;
+    } else if (cbVal !== null) {
+      bpCbDisplay = `<span style="color: var(--text-muted);">-</span> <span style="color: var(--text-secondary); font-size: 0.85rem;">(${cbVal})</span>`;
+    }
+
+    const rateNum = (s.score_rate !== null && s.score_rate !== undefined && s.score_rate !== "")
+      ? Number(s.score_rate)
+      : (hasScore && s.max_ex ? (s.score / s.max_ex) * 100 : null);
+    const rateStr = (rateNum !== null && !Number.isNaN(rateNum)) ? `${rateNum.toFixed(2)}%` : null;
+
+    const hasJudges = (s.pgreat !== null && s.pgreat !== undefined);
+    const judgesDisplay = hasJudges
+      ? `${s.pgreat}/${s.great ?? "-"}/${s.good ?? "-"}/${s.bad ?? "-"}/${s.poor ?? "-"}`
+      : `<span style="color: var(--text-muted);">-</span>`;
+
+    const djLevel = s.dj_level || (hasScore && s.max_ex ? calcDjLevel(s.score, s.max_ex) : null);
+    const djDiffStr = (hasScore && s.max_ex) ? formatDjLevelDiff(s.score, s.max_ex) : null;
+    const djDisplay = (djLevel || djDiffStr || rateStr)
+      ? `<div class="dj-level-cell">
+           ${djLevel ? `<div class="dj-level-main">${escapeHtml(djLevel)}</div>` : ""}
+           ${djDiffStr ? `<div class="dj-level-sub dj-level-diff">${escapeHtml(djDiffStr)}</div>` : ""}
+           ${rateStr ? `<div class="dj-level-sub dj-level-rate">${rateStr}</div>` : ""}
+         </div>`
+      : `<span style="color: var(--text-muted);">-</span>`;
+
+    const diff = s.difficulty || "ANOTHER";
+    const diffChar = diff.slice(0, 1);
+    const diffBadgeClass = `card-diff-${diffChar}`;
+
+    let tierBadgeHtml = "";
+    if (s.battle_type === "DBM" && s.dbm_label) {
+      tierBadgeHtml = `<span class="card-sub-tier-label" style="font-size: 0.72rem; padding: 0.1rem 0.35rem;" title="DBM 难易度表档位">${escapeHtml(s.dbm_label)}</span>`;
+    } else if (s.battle_type === "DBR" && s.dbr_tier && s.dbr_tier !== "未划分") {
+      tierBadgeHtml = `<span class="card-sub-tier-label" style="font-size: 0.72rem; padding: 0.1rem 0.35rem;" title="DBR 难易度表档位">DBR ${escapeHtml(s.dbr_tier)}</span>`;
+    } else if (s.dbm_label) {
+      tierBadgeHtml = `<span class="card-sub-tier-label" style="font-size: 0.72rem; padding: 0.1rem 0.35rem;" title="DBM 难易度表档位">${escapeHtml(s.dbm_label)}</span>`;
+    } else if (s.dbr_tier && s.dbr_tier !== "未划分") {
+      tierBadgeHtml = `<span class="card-sub-tier-label" style="font-size: 0.72rem; padding: 0.1rem 0.35rem;" title="DBR 难易度表档位">DBR ${escapeHtml(s.dbr_tier)}</span>`;
+    }
+
+    return `
+      <tr>
+        <td class="score-song-cell" onclick="openSongModalFromScore(${s.id})" title="点击查看难易度谱面卡片浮窗与点灯">
+          <div class="score-song-title">
+            <span class="score-song-name">${escapeHtml(s.title)}</span>
+            <span class="card-diff-badge ${diffBadgeClass}" style="font-size: 0.65rem; padding: 0.1rem 0.3rem;">${diffChar}</span>
+            <span class="card-lvl-badge" style="font-size: 0.65rem; padding: 0.1rem 0.3rem;">☆${s.level || "-"}</span>
+            ${tierBadgeHtml}
+          </div>
+          <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 3px;">${escapeHtml(s.artist || "-")}</div>
+        </td>
+        <td class="score-mode-col" title="${escapeHtml(s.mirror_desc || s.mirror_type || "")}">
+          <span class="badge score-mode-badge" style="background: ${battleBadgeColor}; color: #000; font-weight: 800;">
+            ${battleBadgeText}
+          </span>
+        </td>
+        <td class="score-source-col">${sourceBadge}</td>
+        <td class="score-equiv-col" title="${escapeHtml(s.lamp_reason || "")}">
+          <div class="equiv-lamp-cell">
+            <span class="badge-lamp ${lampClass}">${escapeHtml(s.true_lamp || s.clear_lamp)}</span>
+            ${ascrTag}
+          </div>
+        </td>
+        <td class="score-dj-col">${djDisplay}</td>
+        <td class="score-ex-col">${scoreDisplay}</td>
+        <td class="bp-cb-cell">${bpCbDisplay}</td>
+        <td class="score-judges-col" style="font-family: monospace; font-size: 0.8rem;">
+          ${judgesDisplay}
+        </td>
+        <td class="score-date-col">
+          <div class="score-date-cell">
+            <span>${dateStr.split(" ")[0] || "-"}</span>
+            <span>${dateStr.split(" ")[1] || ""}</span>
+          </div>
+        </td>
+        <td class="score-action-col">
+          <button class="btn-secondary" style="padding: 0.25rem 0.55rem; font-size: 0.8rem; color: #ff5252;" onclick="deleteScore(${s.id})">删除</button>
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+function getLampBadgeClass(lamp) {
+  if (!lamp) return "lamp-clear";
+  const l = lamp.toUpperCase();
+  if (l.includes("FC") || l.includes("FULL")) return "lamp-fc";
+  if (l.includes("EXH") || l.includes("EX HARD")) return "lamp-exh";
+  if (l.includes("HARD") || l.includes("H-CLEAR")) return "lamp-hard";
+  if (l.includes("EASY") || l.includes("E-CLEAR")) return "lamp-easy";
+  if (l.includes("ASSIST") || l.includes("A-CLEAR")) return "lamp-assist";
+  if (l.includes("FAILED")) return "lamp-failed";
+  return "lamp-clear";
+}
+
+async function deleteScore(id) {
+  if (!confirm("确定删除此条 Battle 成绩记录吗？")) return;
+  try {
+    await fetch(`/api/scores/${id}`, { method: "DELETE" });
+    loadScores();
+  } catch (e) {
+    alert("删除失败: " + e);
+  }
+}
+
+// ----------------- TAB 2: SCORE SCANNER -----------------
+// High-efficiency client-side image compression:
+// Reduces multi-megabyte photos taken by mobile cameras down to ~150-250KB before upload/local OCR,
+// preventing massive network latency over tunnels and lowering browser memory usage.
+async function compressImageForUpload(fileOrBlob, maxDimension = 1440, quality = 0.85) {
+  if (!fileOrBlob) return fileOrBlob;
+  try {
+    let sourceWidth = 0;
+    let sourceHeight = 0;
+    let drawable = null;
+
+    if (typeof createImageBitmap === "function") {
+      try {
+        drawable = await createImageBitmap(fileOrBlob, { imageOrientation: "from-image" });
+        sourceWidth = drawable.width;
+        sourceHeight = drawable.height;
+      } catch (_) {
+        drawable = null;
+      }
+    }
+
+    if (!drawable) {
+      drawable = await new Promise((resolve, reject) => {
+        const img = new Image();
+        const url = URL.createObjectURL(fileOrBlob);
+        img.onload = () => {
+          URL.revokeObjectURL(url);
+          resolve(img);
+        };
+        img.onerror = (e) => {
+          URL.revokeObjectURL(url);
+          reject(e);
+        };
+        img.src = url;
+      });
+      sourceWidth = drawable.naturalWidth || drawable.width;
+      sourceHeight = drawable.naturalHeight || drawable.height;
+    }
+
+    if (!sourceWidth || !sourceHeight) return fileOrBlob;
+
+    const maxSide = Math.max(sourceWidth, sourceHeight);
+    if (maxSide <= maxDimension && fileOrBlob.size && fileOrBlob.size < 500 * 1024) {
+      if (typeof drawable.close === "function") drawable.close();
+      return fileOrBlob;
+    }
+
+    const scale = maxSide > maxDimension ? maxDimension / maxSide : 1.0;
+    const targetW = Math.max(1, Math.round(sourceWidth * scale));
+    const targetH = Math.max(1, Math.round(sourceHeight * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) {
+      if (typeof drawable.close === "function") drawable.close();
+      return fileOrBlob;
+    }
+
+    ctx.drawImage(drawable, 0, 0, targetW, targetH);
+    if (typeof drawable.close === "function") {
+      drawable.close();
+    }
+
+    const compressedBlob = await new Promise((resolve) => {
+      canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
+    });
+
+    if (compressedBlob && (compressedBlob.size < (fileOrBlob.size || Infinity) || maxSide > maxDimension)) {
+      return compressedBlob;
+    }
+    return fileOrBlob;
+  } catch (err) {
+    console.warn("Client compression fallback:", err);
+    return fileOrBlob;
+  }
+}
+
+function setupDropZone() {
+  const dropZone = document.getElementById("drop-zone");
+  const fileInput = document.getElementById("file-input");
+  const cameraInput = document.getElementById("camera-input");
+
+  dropZone.addEventListener("dragover", e => {
+    e.preventDefault();
+    dropZone.classList.add("dragover");
+  });
+
+  dropZone.addEventListener("dragleave", () => {
+    dropZone.classList.remove("dragover");
+  });
+
+  dropZone.addEventListener("drop", e => {
+    e.preventDefault();
+    dropZone.classList.remove("dragover");
+    if (e.dataTransfer.files.length > 1) {
+      handleBatchImageUpload(e.dataTransfer.files);
+    } else if (e.dataTransfer.files.length === 1) {
+      handleImageUpload(e.dataTransfer.files[0]);
+    }
+  });
+
+  fileInput.addEventListener("change", e => {
+    if (e.target.files.length > 1) {
+      handleBatchImageUpload(e.target.files);
+    } else if (e.target.files.length === 1) {
+      handleImageUpload(e.target.files[0]);
+    }
+    e.target.value = "";
+  });
+
+  if (cameraInput) {
+    cameraInput.addEventListener("change", e => {
+      if (e.target.files.length > 0) {
+        handleImageUpload(e.target.files[0]);
+      }
+      e.target.value = "";
+    });
+  }
+
+  document.getElementById("btn-save-score").addEventListener("click", saveCurrentScore);
+}
+
+async function loadSampleImage(filename) {
+  try {
+    const resp = await fetch(`/uploads/${filename}`);
+    const blob = await resp.blob();
+    const file = new File([blob], filename, { type: "image/jpeg" });
+    handleImageUpload(file);
+  } catch (e) {
+    alert("加载示例图片失败: " + e);
+  }
+}
+
+// On-device Browser Canvas: Local Gauge Box Detection (supports both 2P right & 1P left) + Gauge Lower-Half Color Lamp Confirmation
+function analyzeGaugeAndMaskCanvas(canvas) {
+  try {
+    const w = canvas.width;
+    const h = canvas.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx || w < h || w < 200 || h < 150) {
+      return { has_gauge: false };
+    }
+
+  // Helper to scan a horizontal side [xStartRatio..xEndRatio] for the Gauge Box above USE OPTION
+  function scanSide(xStartRatio, xEndRatio, sideLabel) {
+    const sx1 = Math.floor(w * xStartRatio);
+    const sx2 = Math.floor(w * xEndRatio);
+    const sy1 = Math.floor(h * 0.02);
+    const sy2 = sideLabel === "1P" ? Math.floor(h * 0.35) : Math.floor(h * 0.42);
+    const sw = sx2 - sx1;
+    const sh = sy2 - sy1;
+    const refH = sideLabel === "1P" ? (h * 0.33) : (h * 0.32);
+    const imgData = ctx.getImageData(sx1, sy1, sw, sh).data;
+
+    const bgMask = new Uint8Array(sw * sh);
+    const colHits = new Float32Array(sw);
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        const idx = (y * sw + x) * 4;
+        const r = imgData[idx];
+        const g = imgData[idx + 1];
+        const b = imgData[idx + 2];
+        const isRedBg = r > 34 && r - g >= 20 && r * 10 >= g * 16 && g < 65 && b < 85;
+        const isGrnBg = g > 16 && g - r >= 6 && g * 10 >= r * 13 && r < 55 && b < 85 && b <= g + 12;
+        if (isRedBg || isGrnBg) {
+          bgMask[y * sw + x] = isRedBg ? 2 : 1;
+          colHits[x]++;
+        }
+      }
+    }
+
+    let cFirst = -1, cLast = -1, activeCols = 0;
+    for (let x = 0; x < sw; x++) {
+      if (colHits[x] / refH > 0.26) {
+        if (cFirst === -1) cFirst = x;
+        cLast = x;
+        activeCols++;
+      }
+    }
+    if (sideLabel === "1P" && cFirst >= 0) {
+      const minW = Math.floor(w * 0.25);
+      let gap = 0;
+      for (let x = cFirst + minW; x <= cLast; x++) {
+        if (colHits[x] / refH < 0.15) {
+          gap++;
+          if (gap >= 6) {
+            cLast = x - gap;
+            break;
+          }
+        } else {
+          gap = 0;
+        }
+      }
+    } else if (sideLabel === "2P" && cFirst >= 0 && (cLast - cFirst) > Math.floor(w * 0.345)) {
+      const searchLo = Math.max(cFirst, cLast - Math.floor(w * 0.33));
+      const searchHi = Math.max(searchLo, cLast - Math.floor(w * 0.28));
+      let minVal = Infinity, bestX = searchLo;
+      for (let x = searchLo; x <= searchHi; x++) {
+        if (colHits[x] < minVal) {
+          minVal = colHits[x];
+          bestX = x;
+        }
+      }
+      cFirst = bestX;
+    }
+
+    const cSpan = Math.max(1, cLast - cFirst + 1);
+    const rowHits = new Float32Array(sh);
+    let rFirst = -1, rLast = -1, activeRows = 0;
+    if (cFirst >= 0 && cLast > cFirst) {
+      for (let y = 0; y < sh; y++) {
+        let rCount = 0;
+        for (let x = cFirst; x <= cLast; x++) {
+          if (bgMask[y * sw + x] > 0) rCount++;
+        }
+        rowHits[y] = rCount / cSpan;
+      }
+      const minH = Math.floor(cSpan * 0.48);
+      let gap = 0;
+      for (let y = 0; y < sh; y++) {
+        if (rowHits[y] > 0.42) {
+          if (rFirst === -1) rFirst = y;
+          rLast = y;
+          gap = 0;
+          activeRows++;
+        } else if (rFirst !== -1 && rowHits[y] < 0.18) {
+          gap++;
+          if (y - rFirst < minH && gap >= 4) {
+            rFirst = -1;
+            rLast = -1;
+            activeRows = 0;
+            gap = 0;
+          }
+        } else {
+          gap = 0;
+        }
+      }
+      if (rFirst >= 0) {
+        gap = 0;
+        for (let y = rFirst + minH; y <= rLast; y++) {
+          if (rowHits[y] < 0.18) {
+            gap++;
+            if (gap >= 3) {
+              rLast = y - gap;
+              break;
+            }
+          } else {
+            gap = 0;
+          }
+        }
+        let peakRow = 0;
+        for (let y = Math.max(rFirst, rLast - 25); y <= rLast; y++) {
+          if (rowHits[y] > peakRow) peakRow = rowHits[y];
+        }
+        if (peakRow >= 0.82) {
+          let trim = 0;
+          while (rLast > rFirst + minH && trim < 10 && rowHits[rLast] < 0.78) {
+            rLast--;
+            trim++;
+          }
+        }
+      }
+    }
+    return {
+      hasGauge: activeRows >= 10 && activeCols >= 15,
+      score: activeRows * activeCols,
+      side: sideLabel,
+      gx1: sx1 + Math.max(0, cFirst),
+      gx2: sx1 + Math.max(10, cLast),
+      gy1: sy1 + Math.max(0, rFirst),
+      gy2: sy1 + Math.max(10, rLast)
+    };
+  }
+
+  // Check 2P right side and 1P left side
+  const rightCand = scanSide(0.50, 0.98, "2P");
+  const leftCand = scanSide(0.01, 0.48, "1P");
+  const best = (leftCand.hasGauge && (!rightCand.hasGauge || leftCand.score > rightCand.score * 1.15)) ? leftCand : rightCand;
+
+  const hasGauge = best.hasGauge;
+  const playerSide = best.side;
+  const gy1 = hasGauge ? best.gy1 : (playerSide === "1P" ? Math.floor(h * 0.04) : Math.floor(h * 0.175));
+  let gy2 = hasGauge ? best.gy2 : (playerSide === "1P" ? Math.floor(h * 0.28) : Math.floor(h * 0.375));
+  const gx1 = hasGauge ? best.gx1 : (playerSide === "1P" ? Math.floor(w * 0.02) : Math.floor(w * 0.620));
+  const gx2 = hasGauge ? best.gx2 : (playerSide === "1P" ? Math.floor(w * 0.36) : Math.floor(w * 0.925));
+  const bw = Math.max(10, gx2 - gx1);
+
+  // Critical safeguard: if only the top red 80%..100% strip was matched (because the lower green half was very dark),
+  // enforce the full Gauge Box height right down to above USE OPTION (~0.55 * bw)!
+  if (gy2 - gy1 < bw * 0.45) {
+    gy2 = Math.max(gy2, Math.min(Math.floor(h * 0.395), gy1 + Math.floor(bw * 0.55)));
+  }
+  let bh = Math.max(10, gy2 - gy1);
+
+  function medianOf(arr) {
+    if (!arr.length) return 0;
+    const s = Float32Array.from(arr).sort();
+    const m = s.length >> 1;
+    return s.length & 1 ? s[m] : (s[m - 1] + s[m]) * 0.5;
+  }
+
+  // Step 1b: Rectify tilted Gauge Box into an upright horizontal rectangle before measuring!
+  // The top 20% of the Gauge Box is always dark red background across its width; fit its slope kTilt (dy/dx)
+  // and vertically de-skew each column x by dy = Math.round(kTilt * (x - bw * 0.5)).
+  const padY = Math.min(Math.floor(bw * 0.12), gy1, h - gy2);
+  const rawY1 = Math.max(0, gy1 - padY);
+  const rawY2 = Math.min(h, gy2 + padY);
+  const rawH = Math.max(10, rawY2 - rawY1);
+  const rawData = ctx.getImageData(gx1, rawY1, bw, rawH).data;
+
+  const xsT = [], ysT = [];
+  const ySearchHi = Math.min(rawH - 7, padY + Math.floor(bh * 0.45));
+  for (let x = Math.floor(bw * 0.08); x < Math.floor(bw * 0.92); x++) {
+    for (let y = 0; y < ySearchHi; y++) {
+      let redRun = 0;
+      for (let dy = 0; dy < 6; dy++) {
+        const i = ((y + dy) * bw + x) * 4;
+        const r = rawData[i], g = rawData[i + 1], b = rawData[i + 2];
+        if (r > 34 && r - g >= 20 && r * 10 >= g * 16 && g < 65 && b < 85) redRun++;
+      }
+      if (redRun >= 5) {
+        xsT.push(x);
+        ysT.push(y);
+        break;
+      }
+    }
+  }
+
+  const xsB = [], ysB = [];
+  const yBotLo = Math.max(6, padY + Math.floor(bh * 0.50));
+  for (let x = Math.floor(bw * 0.08); x < Math.floor(bw * 0.92); x++) {
+    for (let y = rawH - 1; y > yBotLo; y--) {
+      let boxRun = 0;
+      for (let dy = 0; dy < 6; dy++) {
+        const i = ((y - dy) * bw + x) * 4;
+        const r = rawData[i], g = rawData[i + 1], b = rawData[i + 2];
+        const isRed = r > 34 && r - g >= 20 && r * 10 >= g * 16 && g < 65 && b < 85;
+        const isGrn = g > 16 && g - r >= 6 && g * 10 >= r * 13 && r < 55 && b < 85 && b <= g + 12;
+        if (isRed || isGrn) boxRun++;
+      }
+      if (boxRun >= 5) {
+        xsB.push(x);
+        ysB.push(y);
+        break;
+      }
+    }
+  }
+
+  let kTop = 0, kBot = 0;
+  if (xsT.length >= 20) {
+    const mid = xsT.length >> 1;
+    const xl = medianOf(xsT.slice(0, mid)), yl = medianOf(ysT.slice(0, mid));
+    const xr = medianOf(xsT.slice(mid)), yr = medianOf(ysT.slice(mid));
+    if (xr > xl + 10) kTop = Math.max(-0.18, Math.min(0.18, (yr - yl) / (xr - xl)));
+  }
+  if (xsB.length >= 20) {
+    const mid = xsB.length >> 1;
+    const xl = medianOf(xsB.slice(0, mid)), yl = medianOf(ysB.slice(0, mid));
+    const xr = medianOf(xsB.slice(mid)), yr = medianOf(ysB.slice(mid));
+    if (xr > xl + 10) kBot = Math.max(-0.18, Math.min(0.18, (yr - yl) / (xr - xl)));
+  }
+
+  let kTilt = 0;
+  if (Math.abs(kTop) >= 0.045) {
+    if (kTop * kBot > 0) {
+      kTilt = (kTop + kBot) * 0.5;
+    } else {
+      kTilt = kTop;
+    }
+  } else if (Math.abs(kBot) >= 0.045) {
+    kTilt = kBot;
+  }
+
+  let boxData;
+  if (Math.abs(kTilt) >= 0.045) {
+    const uData = new Uint8ClampedArray(bw * rawH * 4);
+    const xMid = bw * 0.5;
+    for (let x = 0; x < bw; x++) {
+      const dy = Math.round(kTilt * (x - xMid));
+      for (let y = 0; y < rawH; y++) {
+        const sy = y + dy;
+        if (sy >= 0 && sy < rawH) {
+          const dstIdx = (y * bw + x) * 4;
+          const srcIdx = (sy * bw + x) * 4;
+          uData[dstIdx] = rawData[srcIdx];
+          uData[dstIdx + 1] = rawData[srcIdx + 1];
+          uData[dstIdx + 2] = rawData[srcIdx + 2];
+          uData[dstIdx + 3] = 255;
+        }
+      }
+    }
+    const uHits = new Float32Array(rawH);
+    let uFirst = -1, uLast = -1;
+    for (let y = 0; y < rawH; y++) {
+      let rCount = 0, redCount = 0;
+      for (let x = 0; x < bw; x++) {
+        const i = (y * bw + x) * 4;
+        const r = uData[i], g = uData[i + 1], b = uData[i + 2];
+        const isRed = r > 34 && r - g >= 20 && r * 10 >= g * 16 && g < 65 && b < 85;
+        const isGrn = g > 16 && g - r >= 6 && g * 10 >= r * 13 && r < 55 && b < 85 && b <= g + 12;
+        if (isRed || isGrn) {
+          rCount++;
+          if (isRed) redCount++;
+        }
+      }
+      uHits[y] = rCount / bw;
+      if (uFirst === -1) {
+        if (redCount / bw > 0.35) {
+          uFirst = y;
+          uLast = y;
+        }
+      } else if (uHits[y] > 0.42) {
+        uLast = y;
+      }
+    }
+    if (uFirst >= 0 && (uLast - uFirst) >= 20) {
+      const minH = Math.floor(bw * 0.48);
+      let gap = 0;
+      for (let y = uFirst + minH; y <= uLast; y++) {
+        if (uHits[y] < 0.18) {
+          gap++;
+          if (gap >= 3) {
+            uLast = y - gap;
+            break;
+          }
+        } else {
+          gap = 0;
+        }
+      }
+      if (uLast - uFirst < bw * 0.45) {
+        uLast = Math.min(rawH - 1, uFirst + Math.floor(bw * 0.55));
+      }
+      bh = uLast - uFirst + 1;
+      boxData = uData.subarray(uFirst * bw * 4, (uLast + 1) * bw * 4);
+    } else {
+      boxData = uData.subarray(padY * bw * 4, (padY + bh) * bw * 4);
+    }
+  } else {
+    boxData = rawData.subarray(padY * bw * 4, (padY + bh) * bw * 4);
+  }
+
+  // Step 2a: Distinguish Gauge Type strictly by Lower-Half background color (y = 55%..88%, x = 42%..85%)
+  const lowR = [], lowG = [];
+  for (let y = Math.floor(bh * 0.55); y < Math.floor(bh * 0.88); y += 2) {
+    for (let x = Math.floor(bw * 0.42); x < Math.floor(bw * 0.85); x += 2) {
+      const i = (y * bw + x) * 4;
+      lowR.push(boxData[i]);
+      lowG.push(boxData[i + 1]);
+    }
+  }
+  const lowRMean = medianOf(lowR);
+  const lowGMean = medianOf(lowG);
+  const isHard = lowRMean > lowGMean + 25 && lowRMean > 32;
+
+  // Step 2b: Self-calibrating Red Zone bounds [yRedTop .. borderY] using row medians
+  const xLo = Math.floor(bw * 0.30), xHi = Math.floor(bw * 0.75);
+  const midR = new Float32Array(bh);
+  const midG = new Float32Array(bh);
+  for (let y = 0; y < bh; y++) {
+    const rRow = [], gRow = [];
+    for (let x = xLo; x < xHi; x += 2) {
+      const i = (y * bw + x) * 4;
+      rRow.push(boxData[i]);
+      gRow.push(boxData[i + 1]);
+    }
+    midR[y] = medianOf(rRow);
+    midG[y] = medianOf(gRow);
+  }
+
+  let yRedTop = Math.floor(bh * 0.04);
+  for (let y = 0; y < bh; y++) {
+    if (midR[y] - midG[y] >= 18) {
+      yRedTop = y;
+      break;
+    }
+  }
+
+  let borderY = Math.floor(bh * 0.44);
+  if (!isHard) {
+    for (let y = yRedTop + 9; y < bh; y++) {
+      if (midG[y] > midR[y] + 5) {
+        borderY = y;
+        break;
+      }
+    }
+  }
+  const redZoneH = Math.max(10, borderY - yRedTop);
+  const borderRatio = Number((redZoneH / Math.max(1, bh - yRedTop)).toFixed(3));
+
+  // Step 2c: Dual-zone Continuous Curve Tracking (using median background reference)
+  const midRedBg = (() => {
+    const vals = [];
+    const yEnd = Math.max(yRedTop + 5, borderY - 5);
+    for (let y = yRedTop + 4; y < yEnd; y++) {
+      for (let x = xLo; x < xHi; x += 2) {
+        vals.push(boxData[(y * bw + x) * 4]);
+      }
+    }
+    return vals.length ? medianOf(vals) : 80;
+  })();
+
+  const midGrnBg = (() => {
+    const vals = [];
+    for (let y = borderY + 6; y < bh - 6; y++) {
+      for (let x = xLo; x < xHi; x += 2) {
+        vals.push(boxData[(y * bw + x) * 4 + 1]);
+      }
+    }
+    return vals.length ? medianOf(vals) : 32;
+  })();
+
+  let gaugePct = 65;
+  if (!isHard) {
+    const yScanLo = yRedTop + 2;
+    const yScanHi = bh - 6;
+    const lineBand = Math.max(2, Math.floor(bh * 0.012));
+
+    function lineY(x) {
+      let bestY = null, bestV = 60.0;
+      for (let y = yScanLo; y < yScanHi; y++) {
+        if (Math.abs(y - borderY) <= lineBand) continue;
+        const i = (y * bw + x) * 4;
+        const pr = boxData[i], pg = boxData[i + 1], pb = boxData[i + 2];
+        const gV = pg - Math.max(pr, pb) + (pg - midGrnBg);
+        const rV = pr - Math.max(pg, pb) + (pr - midRedBg);
+        if (pg >= 90 && pg - midGrnBg >= 28 && pg >= pr && pg >= pb - 5 && gV >= bestV) {
+          bestY = y;
+          bestV = gV;
+        }
+        const rThr = Math.abs(kTilt) >= 0.045 ? 135 : 140;
+        const rDiff = Math.abs(kTilt) >= 0.045 ? 30 : 35;
+        if (pr >= rThr && pr - midRedBg >= rDiff && rV >= bestV) {
+          bestY = y;
+          bestV = rV;
+        }
+      }
+      return bestY;
+    }
+
+    const linePts = {};
+    const xs = [];
+    for (let x = bw - 2; x > Math.floor(bw * 0.5); x--) {
+      const ly = lineY(x);
+      if (ly !== null) {
+        linePts[x] = ly;
+        xs.push(x);
+      }
+    }
+
+    let endY = null;
+    const tol = Math.max(8, bh * 0.08);
+    for (const x of xs) {
+      const nb = [];
+      for (let xx = x - 6; xx < x; xx++) {
+        if (linePts[xx] !== undefined && Math.abs(linePts[xx] - linePts[x]) <= tol) {
+          nb.push(linePts[xx]);
+        }
+      }
+      if (nb.length >= 4) {
+        const vals = [linePts[x], ...nb.slice(-3)].sort((a, b) => a - b);
+        endY = (vals[Math.floor((vals.length - 1) / 2)] + vals[Math.ceil((vals.length - 1) / 2)]) / 2;
+        break;
+      }
+    }
+
+    if (endY !== null) {
+      const scaleBot = bh - 6;
+      const scaleTop = yRedTop;
+      gaugePct = Math.round(100 * (scaleBot - endY) / Math.max(1, scaleBot - scaleTop));
+      gaugePct = Math.max(0, Math.min(100, gaugePct));
+    }
+  } else {
+    gaugePct = 100;
+  }
+
+  const inRedZone = !isHard && gaugePct >= 80;
+
+  // Quick CLEAR TYPE red-FAILED check below USE OPTION
+  let isFailed = false;
+  try {
+    const bwNorm = Math.max(0.14, (gx2 - gx1) / w);
+    const gy2Norm = gy2 / h;
+    const vUnit = Math.min(bwNorm * 0.965, (0.955 - gy2Norm) / 1.92);
+    const cx1 = Math.max(0, Math.floor((gx1 / w + 0.54 * bwNorm) * w));
+    const cy1 = Math.max(0, Math.floor((gy2Norm + 0.24 * vUnit) * h));
+    const cx2 = Math.min(w, Math.ceil((gx1 / w + 0.90 * bwNorm) * w));
+    const cy2 = Math.min(h, Math.ceil((gy2Norm + 0.38 * vUnit) * h));
+    if (cx2 > cx1 + 4 && cy2 > cy1 + 4) {
+      const cpx = ctx.getImageData(cx1, cy1, cx2 - cx1, cy2 - cy1).data;
+      let redOnly = 0;
+      const ctot = (cx2 - cx1) * (cy2 - cy1);
+      for (let i = 0; i < cpx.length; i += 4) {
+        const cr = cpx[i], cg = cpx[i + 1], cb = cpx[i + 2];
+        if ((cr > 110 && cr - cb > 45 && cb < 90) || (cr > 165 && cr - cg > 55 && cr - cb > 55)) redOnly++;
+      }
+      isFailed = redOnly / ctot > 0.024;
+    }
+  } catch (_) {}
+
+  return {
+    has_gauge: hasGauge,
+    player_side: playerSide,
+    gauge_box: {
+      x1: Number((gx1 / w).toFixed(3)),
+      y1: Number((gy1 / h).toFixed(3)),
+      x2: Number((gx2 / w).toFixed(3)),
+      y2: Number((gy2 / h).toFixed(3))
+    },
+    border_80_ratio: borderRatio,
+    is_hard: isHard,
+    is_failed: isFailed,
+    green_ratio_bottom: isHard ? 0.0 : 1.0,
+    gauge_pct: gaugePct,
+    red_zone_spike: 0,
+    green_zone_spike: 0,
+    in_red_zone: inRedZone
+  };
+  } catch (err) {
+    console.warn("analyzeGaugeAndMaskCanvas error:", err);
+    return { has_gauge: false };
+  }
+}
+window.analyzeGaugeAndMaskCanvas = analyzeGaugeAndMaskCanvas;
+
+// ----------------- LIVE CAMERA REAL-TIME AR SCANNER (FULLSCREEN LANDSCAPE) -----------------
+let liveMediaStream = null;
+let liveScanInterval = null;
+let isLiveScanningActive = false;
+let isLiveScanInCooldown = false;
+let isProcessingFrame = false;
+// Rotation modes: 'auto' | 'ccw90' | 'cw90' | 'none'
+let liveRotationMode = "auto";
+
+function syncLiveHudOrientation() {
+  const wrap = document.getElementById("live-viewport-wrap");
+  const rotLabel = document.getElementById("live-rot-label");
+  if (!wrap) return;
+
+  const isPortraitScreen = window.innerHeight > window.innerWidth;
+  if (liveRotationMode === "auto") {
+    // When phone is portrait-locked (height > width), rotate HUD 90deg into full-screen landscape!
+    wrap.classList.toggle("landscape-lock", isPortraitScreen);
+    if (rotLabel) rotLabel.innerText = isPortraitScreen ? "横屏锁定" : "原生横屏";
+  } else if (liveRotationMode === "ccw90" || liveRotationMode === "cw90") {
+    wrap.classList.add("landscape-lock");
+    if (rotLabel) rotLabel.innerText = liveRotationMode === "ccw90" ? "左横握90°" : "右横握90°";
+  } else {
+    wrap.classList.remove("landscape-lock");
+    if (rotLabel) rotLabel.innerText = "竖屏直拍";
+  }
+}
+
+window.addEventListener("resize", () => {
+  if (isLiveScanningActive) syncLiveHudOrientation();
+});
+
+function toggleLiveRotation() {
+  const modes = ["auto", "ccw90", "cw90", "none"];
+  const idx = modes.indexOf(liveRotationMode);
+  liveRotationMode = modes[(idx + 1) % modes.length];
+  syncLiveHudOrientation();
+}
+
+function drawVideoFrameToCanvas(video, canvas, maxDim = 1024) {
+  const vw = video.videoWidth || 1280;
+  const vh = video.videoHeight || 720;
+  const scale = Math.min(1, maxDim / Math.max(vw, vh));
+  const sw = Math.round(vw * scale);
+  const sh = Math.round(vh * scale);
+
+  // Determine rotation needed so output image is upright 16:9 landscape
+  let rotDeg = 0;
+  if (liveRotationMode === "ccw90") {
+    rotDeg = -90;
+  } else if (liveRotationMode === "cw90") {
+    rotDeg = 90;
+  } else if (liveRotationMode === "auto" && vh > vw) {
+    // Phone has portrait orientation lock on while held sideways (top to left = -90deg)
+    rotDeg = -90;
+  }
+
+  const ctx = canvas.getContext("2d");
+  if (rotDeg === -90 || rotDeg === 90) {
+    canvas.width = sh;
+    canvas.height = sw;
+    ctx.save();
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate((rotDeg * Math.PI) / 180);
+    ctx.drawImage(video, -sw / 2, -sh / 2, sw, sh);
+    ctx.restore();
+  } else {
+    canvas.width = sw;
+    canvas.height = sh;
+    ctx.drawImage(video, 0, 0, sw, sh);
+  }
+  // Run on-device local Gauge Box detection + Passport 2-ROI Masking directly in browser Canvas!
+  return analyzeGaugeAndMaskCanvas(canvas);
+}
+
+async function toggleLiveCameraStream() {
+  if (isLiveScanningActive) {
+    stopLiveCamera();
+  } else {
+    await startLiveCamera();
+  }
+}
+
+function updateLiveHudReadout(data, gaugeInfo) {
+  const modeEl = document.getElementById("hud-readout-mode");
+  const songEl = document.getElementById("hud-readout-song");
+  const lampEl = document.getElementById("hud-readout-lamp");
+
+  if (modeEl) {
+    if (data && data.is_battle && data.battle_type) {
+      modeEl.innerText = `${data.battle_type} (${data.mirror_type || ""})`;
+      modeEl.style.background = data.battle_type === "DBM" ? "#ffd700" : "#00e5ff";
+      modeEl.style.color = "#000";
+    } else if (!data) {
+      modeEl.innerText = "识别 DBM/DBR 中...";
+      modeEl.style.background = "rgba(255,255,255,0.1)";
+      modeEl.style.color = "#fff";
+    }
+  }
+
+  if (songEl) {
+    if (data && data.title) {
+      const diffChar = data.difficulty ? data.difficulty.slice(0, 1) : "A";
+      songEl.innerText = `${data.title} (${diffChar} ☆${data.level || "?"})`;
+      songEl.style.background = "rgba(0, 230, 118, 0.28)";
+      songEl.style.color = "#80ffdb";
+    } else if (!data) {
+      songEl.innerText = "识别正下方歌名中...";
+      songEl.style.background = "rgba(255,255,255,0.1)";
+      songEl.style.color = "#fff";
+    }
+  }
+
+  if (lampEl) {
+    let lamp = null;
+    if ((data && (data.displayed_lamp === "FAILED" || data.true_lamp === "FAILED")) || (gaugeInfo && gaugeInfo.is_failed)) {
+      lamp = "FAILED";
+    } else if (data && data.true_lamp) {
+      lamp = data.true_lamp;
+    } else if (gaugeInfo) {
+      lamp = gaugeInfo.is_hard ? "H-CLEAR" : (gaugeInfo.in_red_zone ? "E-CLEAR" : "A-CLEAR");
+    }
+    if (lamp) {
+      const sideStr = (gaugeInfo && gaugeInfo.player_side) ? `${gaugeInfo.player_side} ` : "";
+      const bgDesc = gaugeInfo ? (gaugeInfo.is_hard ? "下半红底" : "下半绿底") : "";
+      lampEl.innerText = `${sideStr}${lamp}${bgDesc ? ` (${bgDesc})` : ""}`;
+      lampEl.style.background = lamp === "FAILED" ? "rgba(120,120,120,0.5)" : (lamp === "H-CLEAR" ? "rgba(255,51,51,0.35)" : (lamp === "E-CLEAR" ? "rgba(0,230,118,0.3)" : "rgba(187,134,252,0.3)"));
+      lampEl.style.color = "#fff";
+    }
+  }
+}
+
+let liveSessionCache = {};
+
+function resetLiveSessionCache() {
+  liveSessionCache = {
+    is_battle: false,
+    battle_type: null,
+    mirror_type: null,
+    mirror_desc: null,
+    has_ascr: false,
+    displayed_lamp: null,
+    true_lamp: null,
+    lamp_reason: null,
+    song_key: null,
+    title: null,
+    artist: null,
+    difficulty: null,
+    level: null,
+    notes: null,
+    max_ex: null,
+    ex_score: null,
+    score_rate: null,
+    dj_level: null,
+    pgreat: null,
+    great: null,
+    good: null,
+    bad: null,
+    poor: null,
+    fast: null,
+    slow: null,
+    combo_break: null,
+    options: null,
+    uploaded_file: null,
+    auto_saved: false
+  };
+}
+
+function mergeIntoLiveSessionCache(data) {
+  if (!data) return liveSessionCache;
+  const lampRank = { "FAILED": 4, "H-CLEAR": 3, "E-CLEAR": 2, "CLEAR": 2, "A-CLEAR": 1 };
+  if (data.true_lamp) {
+    const curRank = lampRank[liveSessionCache.true_lamp] || 0;
+    const newRank = lampRank[data.true_lamp] || 0;
+    if (newRank >= curRank) {
+      liveSessionCache.true_lamp = data.true_lamp;
+      liveSessionCache.displayed_lamp = data.displayed_lamp || liveSessionCache.displayed_lamp;
+      liveSessionCache.lamp_reason = data.lamp_reason || liveSessionCache.lamp_reason;
+    }
+  }
+  if (data.is_battle) {
+    liveSessionCache.is_battle = true;
+    liveSessionCache.battle_type = data.battle_type || liveSessionCache.battle_type;
+    liveSessionCache.mirror_type = data.mirror_type || liveSessionCache.mirror_type;
+    liveSessionCache.mirror_desc = data.mirror_desc || liveSessionCache.mirror_desc;
+    liveSessionCache.has_ascr = data.has_ascr ?? liveSessionCache.has_ascr;
+    liveSessionCache.options = data.options || liveSessionCache.options;
+  }
+  if (data.song_key && data.title) {
+    liveSessionCache.song_key = data.song_key;
+    liveSessionCache.title = data.title;
+    liveSessionCache.artist = data.artist;
+    liveSessionCache.difficulty = data.difficulty;
+    liveSessionCache.level = data.level;
+    liveSessionCache.notes = data.notes;
+    liveSessionCache.max_ex = data.max_ex;
+  }
+  if (data.ex_score && data.ex_score >= 300) {
+    if (!liveSessionCache.ex_score || data.checksum_passed) {
+      liveSessionCache.ex_score = data.ex_score;
+      liveSessionCache.score_rate = data.score_rate;
+      liveSessionCache.dj_level = data.dj_level;
+      liveSessionCache.pgreat = data.pgreat ?? liveSessionCache.pgreat;
+      liveSessionCache.great = data.great ?? liveSessionCache.great;
+      liveSessionCache.good = data.good ?? liveSessionCache.good;
+      liveSessionCache.bad = data.bad ?? liveSessionCache.bad;
+      liveSessionCache.poor = data.poor ?? liveSessionCache.poor;
+      liveSessionCache.fast = data.fast ?? liveSessionCache.fast;
+      liveSessionCache.slow = data.slow ?? liveSessionCache.slow;
+      liveSessionCache.combo_break = data.combo_break ?? liveSessionCache.combo_break;
+    }
+  }
+  if (data.uploaded_file) {
+    liveSessionCache.uploaded_file = data.uploaded_file;
+  }
+  if (data.auto_saved) {
+    liveSessionCache.auto_saved = true;
+  }
+  liveSessionCache.success = Boolean(
+    liveSessionCache.is_battle &&
+    liveSessionCache.song_key &&
+    liveSessionCache.ex_score >= 300
+  );
+  return liveSessionCache;
+}
+
+async function startLiveCamera() {
+  const video = document.getElementById("live-video");
+  const wrap = document.getElementById("live-viewport-wrap");
+  const btnText = document.getElementById("live-cam-btn-text");
+  const icon = document.getElementById("live-cam-icon");
+  const toast = document.getElementById("hud-toast");
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 }
+      },
+      audio: false
+    });
+
+    liveMediaStream = stream;
+    video.srcObject = stream;
+    await video.play();
+
+    wrap.style.display = "block";
+    document.body.style.overflow = "hidden";
+    syncLiveHudOrientation();
+    resetLiveSessionCache();
+    updateLiveHudReadout(null, null);
+
+    // Try browser fullscreen + landscape lock where supported
+    try {
+      if (wrap.requestFullscreen) {
+        await wrap.requestFullscreen();
+      }
+      if (screen.orientation && screen.orientation.lock) {
+        await screen.orientation.lock("landscape").catch(() => {});
+      }
+    } catch (_) {}
+
+    btnText.innerText = "关闭全屏实时扫描";
+    icon.innerText = "⏹️";
+    document.getElementById("btn-toggle-live").classList.add("danger");
+    toast.innerHTML = `<span class="hud-dot"></span> 极速快照扫描中：请稳拿对准屏幕，点击中央可一键抓拍`;
+
+    isLiveScanningActive = true;
+    isLiveScanInCooldown = false;
+    isProcessingFrame = false;
+
+    const canvas = document.createElement("canvas");
+
+    // Adaptive live scan loop: 1 frame at a time, zero request queueing / race condition
+    async function executeLiveScanTick() {
+      if (!isLiveScanningActive || isLiveScanInCooldown || isProcessingFrame) return;
+      if (video.videoWidth === 0 || video.videoHeight === 0 || video.paused) return;
+
+      isProcessingFrame = true;
+      try {
+        // Run lightweight client-side gauge check (<2ms)
+        const gaugeInfo = drawVideoFrameToCanvas(video, canvas, 1080);
+        if (gaugeInfo && gaugeInfo.has_gauge) {
+          const localLamp = gaugeInfo.is_failed ? "FAILED" : (gaugeInfo.is_hard ? "H-CLEAR" : (gaugeInfo.in_red_zone ? "E-CLEAR" : "A-CLEAR"));
+          if (gaugeInfo.gauge_box && gaugeInfo.gauge_box.y1 >= 0.04) {
+            mergeIntoLiveSessionCache({ true_lamp: localLamp, displayed_lamp: gaugeInfo.is_failed ? "FAILED" : null });
+          }
+          const bgHint = gaugeInfo.is_hard ? "下半红底" : "下半绿底";
+          toast.innerHTML = `<span class="hud-dot"></span> 🎯 已锁定 ${gaugeInfo.player_side || "2P"} Gauge 框 [${bgHint} -> ${liveSessionCache.true_lamp || localLamp}] · 正在识别结算成绩...`;
+        }
+        updateLiveHudReadout(liveSessionCache.is_battle ? liveSessionCache : null, gaugeInfo);
+
+        if (!isLiveScanningActive || isLiveScanInCooldown) {
+          isProcessingFrame = false;
+          return;
+        }
+
+        const data = await recognizeIIDXLocally(canvas);
+        const merged = mergeIntoLiveSessionCache(data);
+        updateLiveHudReadout(merged, gaugeInfo);
+        if (merged.success) {
+          await onLiveRecognized(merged);
+          isProcessingFrame = false;
+          return;
+        } else if (merged.is_battle) {
+          const bStr = `【${merged.battle_type}】`;
+          const tStr = merged.title ? `《${merged.title}》` : "";
+          toast.innerHTML = `<span class="hud-dot"></span> 🎯 已锁定 ${bStr} ${tStr} · 请对准正下方歌名与右侧成绩区...`;
+        }
+      } catch (e) {
+        console.warn("Live scan frame error:", e);
+      } finally {
+        isProcessingFrame = false;
+      }
+    }
+
+    // Schedule next tick cleanly with 320ms spacing, ensuring previous frame is 100% completed
+    liveScanInterval = setInterval(() => {
+      if (isLiveScanningActive && !isLiveScanInCooldown && !isProcessingFrame) {
+        executeLiveScanTick();
+      }
+    }, 1200);
+
+  } catch (err) {
+    alert("无法启动相机: " + err.message + "\n请确保在浏览器弹出授权时点击了「允许访问相机」。");
+  }
+}
+
+async function captureLiveFrameNow() {
+  const video = document.getElementById("live-video");
+  const toast = document.getElementById("hud-toast");
+  if (!video || !video.videoWidth || isLiveScanInCooldown) return;
+
+  isProcessingFrame = true;
+  toast.innerHTML = `⏳ 已定格当前快照 (可放下手机)，正在秒级读取成绩与歌名...`;
+  const canvas = document.createElement("canvas");
+  const gaugeInfo = drawVideoFrameToCanvas(video, canvas, 1280);
+  try { video.pause(); } catch (_) {}
+  updateLiveHudReadout(liveSessionCache, gaugeInfo);
+
+  try {
+    // Pure device-local OCR (no server CPU load)
+    const data = await recognizeIIDXLocally(canvas);
+
+    const merged = mergeIntoLiveSessionCache(data);
+    updateLiveHudReadout(merged, gaugeInfo);
+    if (merged.success) {
+      await onLiveRecognized(merged);
+    } else {
+      try { video.play(); } catch (_) {}
+      const bStr = merged.battle_type ? `【${merged.battle_type}】` : "";
+      const tStr = merged.title ? `《${merged.title}》` : "未读出完整歌名";
+      toast.innerHTML = `⚠️ 已读出 ${bStr} ${tStr}，请稳拿对准正下方歌名与右侧成绩再点抓拍`;
+    }
+  } catch (e) {
+    try { video.play(); } catch (_) {}
+    toast.innerHTML = `❌ 识别异常: ${e.message || e}`;
+  } finally {
+    isProcessingFrame = false;
+  }
+}
+
+function stopLiveCamera() {
+  if (liveScanInterval) {
+    clearInterval(liveScanInterval);
+    liveScanInterval = null;
+  }
+  if (liveMediaStream) {
+    liveMediaStream.getTracks().forEach(t => t.stop());
+    liveMediaStream = null;
+  }
+  const video = document.getElementById("live-video");
+  if (video) video.srcObject = null;
+
+  try {
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+  } catch (_) {}
+
+  document.body.style.overflow = "";
+  const wrap = document.getElementById("live-viewport-wrap");
+  if (wrap) {
+    wrap.style.display = "none";
+    wrap.classList.remove("landscape-lock");
+  }
+  document.getElementById("live-cam-btn-text").innerText = "开启横屏全屏实时扫码（免按拍照）";
+  document.getElementById("live-cam-icon").innerText = "🎥";
+  document.getElementById("btn-toggle-live").classList.remove("danger");
+
+  isLiveScanningActive = false;
+  isLiveScanInCooldown = false;
+  isProcessingFrame = false;
+}
+
+async function onLiveRecognized(data) {
+  isLiveScanInCooldown = true;
+  isLiveScanningActive = false;
+  if (liveScanInterval) {
+    clearInterval(liveScanInterval);
+    liveScanInterval = null;
+  }
+
+  const targetBox = document.getElementById("hud-target-box");
+  const toast = document.getElementById("hud-toast");
+
+  targetBox.classList.add("locked");
+  if (navigator.vibrate) {
+    navigator.vibrate([100, 50, 100]);
+  }
+
+  currentRecognizedData = data;
+  updateLiveHudReadout(data, null);
+  renderScanResult(data);
+
+  toast.innerHTML = `✅ <b>设备本地识别完成</b> · 请在成绩卡片中确认后存入`;
+
+  // Keep fullscreen HUD visible for 1100ms so player clearly sees the recognized DBM/DBR & Song Title before transitioning
+  setTimeout(() => {
+    targetBox.classList.remove("locked");
+    stopLiveCamera();
+    const resEl = document.getElementById("scanner-result");
+    if (resEl) {
+      resEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, 1100);
+}
+
+async function handleImageUpload(file) {
+  const loadingEl = document.getElementById("scanner-loading");
+  const batchContainer = document.getElementById("scanner-batch-container");
+  if (batchContainer) batchContainer.style.display = "none";
+  document.getElementById("scanner-placeholder").style.display = "none";
+  document.getElementById("scanner-result").style.display = "none";
+  loadingEl.style.display = "block";
+
+  const previewImg = document.getElementById("preview-img");
+  const previewWrapper = document.getElementById("preview-wrapper");
+  if (previewImg.dataset.objectUrl) URL.revokeObjectURL(previewImg.dataset.objectUrl);
+  previewImg.dataset.objectUrl = URL.createObjectURL(file);
+  previewImg.src = previewImg.dataset.objectUrl;
+  previewWrapper.style.display = "block";
+
+  loadingEl.innerHTML = `
+    <div class="spinner" style="width: 40px; height: 40px; margin-bottom: 1.2rem;"></div>
+    <div id="local-ocr-status" style="font-size: 0.95rem; color: var(--accent-gold); font-weight: 800; letter-spacing: 0.5px; margin-bottom: 0.4rem;">正在优化并解析成绩图...</div>
+    <div style="font-size: 0.88rem; color: var(--text-secondary); line-height: 1.7; text-align: left; max-width: 360px; margin: 0.5rem auto 0;">
+      通过本地/服务端 Vision 引擎解析曲名、难度、真灯与判定分数...
+    </div>
+  `;
+  try {
+    const status = document.getElementById("local-ocr-status");
+    if (status) status.innerText = "正在压缩与预处理照片...";
+    const compressedBlob = await compressImageForUpload(file, 1440, 0.85);
+
+    let data = null;
+    if (typeof window.recognizeIIDXLocally === "function") {
+      if (status) status.innerText = "正在设备本地识别成绩图...";
+      data = await recognizeIIDXLocally(compressedBlob, (percent) => {
+        if (status) status.innerText = `正在设备本地识别成绩图... ${percent}%`;
+      });
+    } else {
+      throw new Error("浏览器本地识别引擎未加载，请刷新页面重试");
+    }
+
+    if (!data) throw new Error("未能完成识别");
+
+    currentRecognizedData = data;
+    renderScanResult(data);
+
+    if (data.success && data.auto_saved) {
+      loadScores();
+      const saveBtn = document.getElementById("btn-save-score");
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.innerText = "✅ 成绩已自动存入 Battle 库";
+        saveBtn.style.backgroundColor = "#00e676";
+      }
+      const viewDashBtn = document.getElementById("btn-view-dashboard");
+      if (viewDashBtn) viewDashBtn.style.display = "inline-block";
+    }
+  } catch (err) {
+    alert("识别失败: " + (err.message || err));
+    loadingEl.style.display = "none";
+    document.getElementById("scanner-placeholder").style.display = "block";
+  }
+}
+
+async function saveScoreData(d) {
+  const payload = {
+    song_key: d.song_key || "unknown",
+    user_id: getCurrentUserId(),
+    style: d.style || "DP",
+    difficulty: d.difficulty || "ANOTHER",
+    battle_type: d.battle_type || "DBM",
+    mirror_type: d.mirror_type || "OFF/MIR",
+    mirror_desc: d.mirror_desc,
+    has_ascr: d.has_ascr,
+    displayed_lamp: d.displayed_lamp,
+    true_lamp: d.true_lamp,
+    lamp_reason: d.lamp_reason,
+    dj_level: d.dj_level || "B",
+    score: d.ex_score || 0,
+    score_rate: d.score_rate,
+    miss_count: d.miss_count,
+    pgreat: d.pgreat,
+    great: d.great,
+    good: d.good,
+    bad: d.bad,
+    poor: d.poor,
+    fast: d.fast,
+    slow: d.slow,
+    combo_break: d.combo_break,
+    play_options: d.options ? d.options.join(", ") : "",
+    image_path: d.uploaded_file || "local://device",
+    source: "photo"
+  };
+
+  const res = await fetch("/api/scores", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const result = await res.json();
+  if (!res.ok || !result.success) {
+    throw new Error(result.detail || "保存成绩失败");
+  }
+  loadScores();
+  currentDbrData = null;
+  currentDbm9Data = null;
+  currentDbm10Data = null;
+  return result;
+}
+
+async function handleBatchImageUpload(fileList) {
+  const files = Array.from(fileList);
+  if (!files.length) return;
+
+  const placeholderEl = document.getElementById("scanner-placeholder");
+  const singleResultEl = document.getElementById("scanner-result");
+  const loadingEl = document.getElementById("scanner-loading");
+  const batchContainer = document.getElementById("scanner-batch-container");
+  const batchSummary = document.getElementById("scanner-batch-summary");
+  const batchList = document.getElementById("scanner-batch-list");
+  const previewWrapper = document.getElementById("preview-wrapper");
+
+  if (placeholderEl) placeholderEl.style.display = "none";
+  if (singleResultEl) singleResultEl.style.display = "none";
+  if (loadingEl) loadingEl.style.display = "none";
+  if (previewWrapper) previewWrapper.style.display = "none";
+  if (batchContainer) batchContainer.style.display = "block";
+  if (batchList) batchList.innerHTML = "";
+
+  let savedCount = 0;
+  let skippedCount = 0;
+  let doneCount = 0;
+  const batchRecognizedItems = [];
+
+  const updateSummary = (inProgress = true) => {
+    if (!batchSummary) return;
+    const progressPercent = Math.min(100, Math.round((doneCount / files.length) * 100));
+    const jumpPillsHtml = batchRecognizedItems.length > 1 ? `
+      <div style="display: flex; gap: 0.4rem; flex-wrap: wrap; margin-top: 0.8rem; border-top: 1px solid var(--border-color); padding-top: 0.6rem;">
+        <span style="font-size: 0.78rem; color: var(--text-muted); align-self: center;">快捷定位:</span>
+        ${batchRecognizedItems.map((item, idx) => `
+          <button type="button" class="btn-secondary" style="font-size: 0.75rem; padding: 0.25rem 0.6rem; border-radius: 4px;" onclick="document.getElementById('batch-card-${idx}').scrollIntoView({ behavior: 'smooth', block: 'center' })">
+            #${idx + 1} ${escapeHtml(item.title || '曲目')}
+          </button>
+        `).join('')}
+      </div>
+    ` : '';
+
+    if (inProgress) {
+      batchSummary.innerHTML = `
+        <div style="background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 10px; padding: 1.1rem; box-shadow: 0 4px 12px rgba(0,0,0,0.3);">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 0.8rem;">
+              <span class="spinner" style="display: inline-block; width: 22px; height: 22px;"></span>
+              <div>
+                <div style="font-weight: 800; color: #fff; font-size: 1.05rem;">正在批量解析成绩图 (${doneCount} / ${files.length})... ${progressPercent}%</div>
+                <div style="font-size: 0.82rem; color: var(--text-secondary); margin-top: 0.2rem;">
+                  已识别存入 ${savedCount} 首 · 正在处理第 ${Math.min(doneCount + 1, files.length)} 张照片...
+                </div>
+              </div>
+            </div>
+            <div style="font-size: 0.82rem; color: var(--accent-cyan); font-weight: 700;">
+              ⚡ 每张图识别后立即可在下方提议定级与逐曲发表评语
+            </div>
+          </div>
+          ${jumpPillsHtml}
+        </div>
+      `;
+    } else {
+      batchSummary.innerHTML = `
+        <div style="background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 10px; padding: 1.1rem; box-shadow: 0 4px 12px rgba(0,0,0,0.3);">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
+            <div>
+              <div style="font-weight: 800; color: #fff; font-size: 1.1rem; display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                <span>🎉 批量解析完成 (共 ${files.length} 张照片)</span>
+                <span style="font-size: 0.8rem; background: rgba(0,230,118,0.2); color: #00e676; border: 1px solid #00e676; padding: 2px 8px; border-radius: 4px; font-weight: 700;">
+                  ✅ 成功存入 ${savedCount} 首
+                </span>
+                ${skippedCount > 0 ? `<span style="font-size: 0.8rem; background: rgba(255,82,82,0.2); color: #ff5252; border: 1px solid #ff5252; padding: 2px 8px; border-radius: 4px; font-weight: 700;">跳过 ${skippedCount} 张</span>` : ''}
+              </div>
+              <div style="font-size: 0.84rem; color: var(--text-secondary); margin-top: 0.35rem;">
+                💬 所有识别结果已在下方全部展开，您可以逐个查看判定数据，并在各曲卡片内直接输入评语与提案定级。
+              </div>
+            </div>
+            <div style="display: flex; gap: 0.5rem;">
+              <button type="button" class="btn-secondary" style="font-size: 0.8rem; padding: 0.45rem 0.9rem;" onclick="clearBatchScanResults()">
+                🗑️ 清空列表
+              </button>
+            </div>
+          </div>
+          ${jumpPillsHtml}
+        </div>
+      `;
+    }
+  };
+
+  updateSummary(true);
+
+  const userId = getCurrentUserId();
+  for (let i = 0; i < files.length; i++) {
+    const rawFile = files[i];
+    let previewUrl = "";
+    try {
+      previewUrl = URL.createObjectURL(rawFile);
+    } catch (_) {}
+
+    try {
+      const compressedBlob = await compressImageForUpload(rawFile, 1440, 0.85);
+      if (typeof window.recognizeIIDXLocally !== "function") {
+        throw new Error("浏览器本地识别引擎未加载");
+      }
+      const data = await recognizeIIDXLocally(compressedBlob);
+      if (data && data.success && data.is_battle && data.ex_score) {
+        await saveScoreData(data);
+        data.auto_saved = true;
+        savedCount++;
+        const itemIdx = batchRecognizedItems.length;
+        data._previewUrl = previewUrl;
+        data._fileName = rawFile.name;
+        batchRecognizedItems.push(data);
+        appendBatchResultCard(data, itemIdx);
+      } else {
+        skippedCount++;
+        const reason = data && data.is_battle === false
+          ? "非 BATTLE 模式成绩图（仅收录 DBM/DBR 双侧成绩）"
+          : (data && data.title ? "未能读取有效 EX 分数" : "未能匹配到曲库谱面");
+        appendBatchSkippedCard(rawFile.name, previewUrl, reason);
+      }
+    } catch (e) {
+      skippedCount++;
+      appendBatchSkippedCard(rawFile.name, previewUrl, e.message || "上传解析失败");
+      console.error("Batch recognition error:", e);
+    } finally {
+      doneCount++;
+      updateSummary(doneCount < files.length);
+    }
+  }
+
+  loadScores();
+  currentDbrData = null;
+  currentDbm9Data = null;
+  currentDbm10Data = null;
+}
+
+function appendBatchResultCard(data, idx) {
+  const batchList = document.getElementById("scanner-batch-list");
+  if (!batchList) return;
+
+  const card = document.createElement("div");
+  card.className = "result-card batch-result-card";
+  card.id = `batch-card-${idx}`;
+  card.style.marginBottom = "1.2rem";
+
+  const lamp = data.true_lamp || data.displayed_lamp || "CLEAR";
+  const lampClass = getLampBadgeClass(lamp);
+  const photoUrl = data.uploaded_file || data._previewUrl || "";
+  const containerId = `batch-tier-vote-${idx}`;
+
+  card.innerHTML = `
+    <!-- Top Header with Photo Thumbnail & Song Meta -->
+    <div style="display: flex; gap: 1rem; align-items: flex-start; margin-bottom: 0.8rem;">
+      ${photoUrl ? `
+        <div style="width: 105px; height: 75px; flex-shrink: 0; border-radius: 6px; overflow: hidden; background: #000; border: 1px solid var(--border-color); cursor: pointer;" onclick="openPhotoModal('${escapeHtml(photoUrl)}', '${escapeHtml(data.title)}')">
+          <img src="${escapeHtml(photoUrl)}" style="width: 100%; height: 100%; object-fit: cover;" alt="Score photo" title="点击查看大图">
+        </div>
+      ` : ''}
+      <div style="flex: 1; min-width: 0;">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
+          <h3 style="font-size: 1.15rem; font-weight: 800; margin: 0; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+            ${escapeHtml(data.title || '未知曲目')}
+          </h3>
+          <span class="badge-lamp ${lampClass}">${escapeHtml(lamp)}</span>
+        </div>
+        <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.2rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+          ${escapeHtml(data.artist || '-')}
+        </div>
+        <div class="badges-row" style="margin-top: 0.4rem; display: flex; gap: 0.4rem; flex-wrap: wrap;">
+          <span class="badge" style="background-color: #ffd700; color: #000; font-weight: 700;">${escapeHtml(data.battle_type || 'DBM')} (${escapeHtml(data.mirror_desc || data.mirror_type || '右M')})</span>
+          ${data.has_ascr ? '<span class="badge" style="background-color: #bb86fc; color: #000;">免盘开启</span>' : ''}
+          <span class="badge badge-diff">${escapeHtml(data.style || 'DP')} ${escapeHtml(data.difficulty || '')} ${data.level ? '☆' + data.level : ''}</span>
+          ${data.notes ? `<span class="badge" style="background-color: rgba(255,255,255,0.08);">${data.notes} NOTES</span>` : ''}
+          ${data.auto_saved ? '<span class="badge" style="background-color: rgba(0,230,118,0.2); color: #00e676; border: 1px solid #00e676;">✅ 已存入 Battle 库</span>' : ''}
+        </div>
+      </div>
+    </div>
+
+    <!-- Stats Grid -->
+    <div class="score-stats-grid" style="margin-bottom: 0.8rem;">
+      <div class="score-stat-box">
+        <div class="score-stat-label">EX SCORE</div>
+        <div class="score-stat-num" style="color: var(--accent-cyan); font-size: 1.25rem;">${data.ex_score ?? '-'}</div>
+      </div>
+      <div class="score-stat-box">
+        <div class="score-stat-label">DJ LEVEL</div>
+        <div class="score-stat-num" style="color: var(--accent-gold); font-size: 1.25rem;">${data.dj_level ?? '-'}</div>
+      </div>
+      <div class="score-stat-box">
+        <div class="score-stat-label">达成率 / MAX</div>
+        <div class="score-stat-num" style="font-size: 1.05rem;">
+          ${data.score_rate != null ? data.score_rate + '%' : '-'}
+          ${data.max_ex ? `<span style="font-size: 0.72rem; color: var(--text-muted);">/ ${data.max_ex}</span>` : ''}
+        </div>
+      </div>
+      <div class="score-stat-box">
+        <div class="score-stat-label">判定明细 (PG/GR/GD/BD/PR)</div>
+        <div class="score-stat-num" style="font-size: 0.85rem; font-family: monospace; color: #fff;">
+          ${data.pgreat ?? '-'} / ${data.great ?? '-'} / ${data.good ?? '-'} / ${data.bad ?? '-'} / ${data.poor ?? '-'}
+        </div>
+      </div>
+    </div>
+
+    <!-- Tier Voting & Comment Section directly inside this card! -->
+    <div id="${containerId}" class="tier-vote-container" style="margin-top: 0.6rem; border-top: 1px solid var(--border-color); padding-top: 0.8rem;"></div>
+  `;
+
+  batchList.appendChild(card);
+
+  // Immediately load Tier Voting & Comments for this song!
+  if (data.song_key && data.difficulty) {
+    const tableType = data.battle_type || "DBM";
+    loadChartVotesAndRender(containerId, data.song_key, data.difficulty, tableType, true);
+  }
+}
+
+function appendBatchSkippedCard(fileName, previewUrl, reason) {
+  const batchList = document.getElementById("scanner-batch-list");
+  if (!batchList) return;
+
+  const card = document.createElement("div");
+  card.className = "result-card";
+  card.style.cssText = "margin-bottom: 1.2rem; border-left: 4px solid #ff5252; opacity: 0.9;";
+
+  card.innerHTML = `
+    <div style="display: flex; gap: 1rem; align-items: center;">
+      ${previewUrl ? `
+        <div style="width: 80px; height: 55px; flex-shrink: 0; border-radius: 4px; overflow: hidden; background: #000; border: 1px solid var(--border-color); cursor: pointer;" onclick="openPhotoModal('${escapeHtml(previewUrl)}', '${escapeHtml(fileName)}')">
+          <img src="${escapeHtml(previewUrl)}" style="width: 100%; height: 100%; object-fit: cover;" alt="Skipped photo">
+        </div>
+      ` : ''}
+      <div style="flex: 1;">
+        <div style="font-weight: 700; color: #ff5252; font-size: 0.95rem;">
+          ⚠️ 未能存入: ${escapeHtml(fileName || '照片')}
+        </div>
+        <div style="font-size: 0.82rem; color: var(--text-secondary); margin-top: 0.25rem;">
+          ${escapeHtml(reason || '未通过校验')}
+        </div>
+      </div>
+    </div>
+  `;
+  batchList.appendChild(card);
+}
+
+function clearBatchScanResults() {
+  const batchContainer = document.getElementById("scanner-batch-container");
+  const batchList = document.getElementById("scanner-batch-list");
+  const batchSummary = document.getElementById("scanner-batch-summary");
+  const placeholderEl = document.getElementById("scanner-placeholder");
+  const singleResultEl = document.getElementById("scanner-result");
+  const previewWrapper = document.getElementById("preview-wrapper");
+
+  if (batchContainer) batchContainer.style.display = "none";
+  if (batchList) batchList.innerHTML = "";
+  if (batchSummary) batchSummary.innerHTML = "";
+  if (singleResultEl) singleResultEl.style.display = "none";
+  if (placeholderEl) placeholderEl.style.display = "block";
+  if (previewWrapper) previewWrapper.style.display = "none";
+}
+
+function renderScanResult(data) {
+  document.getElementById("scanner-loading").style.display = "none";
+
+  if (!data.success || !data.is_battle) {
+    if (data.is_battle === false) {
+      alert("⚠️ 识别未通过：非 BATTLE 模式成绩图。\n本工具专用于 DBM / DBR 模式，仅收录双侧 BATTLE 成绩。");
+    } else {
+      const reason = !data.song_key
+        ? "未能可靠匹配曲目"
+        : (!data.ex_score ? "未能读取 EX 分数" : "成绩数学校验未通过");
+      alert(`⚠️ 识别未通过：${reason}。\n请保持结算画面完整、横向拍摄并避免反光后重试。`);
+    }
+    document.getElementById("scanner-placeholder").style.display = "block";
+    return;
+  }
+
+  document.getElementById("scanner-result").style.display = "block";
+
+  // Reset save button and dashboard button
+  const saveBtn = document.getElementById("btn-save-score");
+  if (saveBtn) {
+    if (data.auto_saved) {
+      saveBtn.disabled = true;
+      saveBtn.innerText = "✅ 成绩已自动存入 Battle 库";
+      saveBtn.style.backgroundColor = "#00e676";
+    } else {
+      saveBtn.disabled = false;
+      saveBtn.innerText = "💾 确认并存入 Battle 成绩库";
+      saveBtn.style.backgroundColor = "";
+    }
+  }
+  const viewDashBtn = document.getElementById("btn-view-dashboard");
+  if (viewDashBtn) {
+    viewDashBtn.style.display = data.auto_saved ? "inline-block" : "none";
+  }
+
+  // Header info
+  document.getElementById("res-title").innerText = data.title || "未知曲目";
+  document.getElementById("res-artist").innerText = data.artist || "-";
+
+  // Lamp
+  const lampEl = document.getElementById("res-true-lamp");
+  lampEl.innerText = data.true_lamp || "CLEAR";
+  lampEl.className = "badge-lamp " + getLampBadgeClass(data.true_lamp);
+
+  // Battle Type & Mirror Badge
+  const bTypeEl = document.getElementById("res-battle-type");
+  bTypeEl.innerText = `${data.battle_type} (${data.mirror_desc || data.mirror_type})`;
+  bTypeEl.style.backgroundColor = data.battle_type === "DBM" ? "#ffd700" : "#00e5ff";
+
+  // A-SCR Badge
+  const ascrEl = document.getElementById("res-ascr-badge");
+  ascrEl.innerText = data.has_ascr ? "免盘开启 (A-SCR)" : "无免盘 (手打盘)";
+  ascrEl.style.backgroundColor = data.has_ascr ? "#bb86fc" : "#00e676";
+
+  // Raw Lamp
+  document.getElementById("res-raw-lamp").innerText = `机台结算: ${data.displayed_lamp || "A-CLEAR"}`;
+
+  // Difficulty & Notes
+  document.getElementById("res-difficulty").innerText = `${data.style} ${data.difficulty} ${data.level ? data.level : ""}`;
+  document.getElementById("res-notes").innerText = `${data.notes || "-"} NOTES (SP×2)`;
+
+  // Stats
+  document.getElementById("res-score").innerText = data.ex_score || "-";
+  document.getElementById("res-dj-level").innerText = data.dj_level || "-";
+  document.getElementById("res-rate").innerText = `${data.score_rate ? data.score_rate + "%" : "-"} (${data.max_ex || "-"})`;
+
+  // Judge numbers
+  document.getElementById("res-pgreat").innerText = data.pgreat ?? "-";
+  document.getElementById("res-great").innerText = data.great ?? "-";
+  document.getElementById("res-good").innerText = data.good ?? "-";
+  document.getElementById("res-bad").innerText = data.bad ?? "-";
+  document.getElementById("res-poor").innerText = data.poor ?? "-";
+  document.getElementById("res-combo-break").innerText = data.combo_break ?? "-";
+  document.getElementById("res-fast-slow").innerText = `${data.fast ?? "-"} / ${data.slow ?? "-"}`;
+
+  // Load Tier Voting & Comment Section
+  if (data.song_key && data.difficulty) {
+    const tableType = data.battle_type || "DBM";
+    loadChartVotesAndRender("scanner-tier-vote-container", data.song_key, data.difficulty, tableType);
+  }
+}
+
+async function saveCurrentScore() {
+  if (!currentRecognizedData) return;
+  const d = currentRecognizedData;
+  try {
+    await saveScoreData(d);
+    const saveBtn = document.getElementById("btn-save-score");
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.innerText = "✅ 成绩字段已同步";
+      saveBtn.style.backgroundColor = "#00e676";
+    }
+    const viewDashBtn = document.getElementById("btn-view-dashboard");
+    if (viewDashBtn) viewDashBtn.style.display = "inline-block";
+    if (d.song_key && d.difficulty) {
+      loadChartVotesAndRender("scanner-tier-vote-container", d.song_key, d.difficulty, d.battle_type || "DBM", true);
+    }
+    const voteSec = document.getElementById("scanner-tier-vote-container");
+    if (voteSec) voteSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (err) {
+    alert("成绩字段同步失败: " + (err.message || err));
+  }
+}
+
+// ----------------- TAB 3: SONG LIBRARY -----------------
+function setupLibraryFilters() {
+  const searchInput = document.getElementById("lib-search");
+  const tagFilter = document.getElementById("lib-tag-filter");
+  const levelFilter = document.getElementById("lib-level-filter");
+  const styleFilter = document.getElementById("lib-style-filter");
+
+  let debounceTimer;
+  searchInput.addEventListener("input", () => {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      libraryOffset = 0;
+      loadLibrary();
+    }, 300);
+  });
+
+  tagFilter.addEventListener("change", () => {
+    libraryOffset = 0;
+    loadLibrary();
+  });
+
+  levelFilter.addEventListener("change", () => {
+    libraryOffset = 0;
+    loadLibrary();
+  });
+
+  styleFilter.addEventListener("change", () => {
+    libraryOffset = 0;
+    loadLibrary();
+  });
+
+  document.getElementById("lib-prev-btn").addEventListener("click", () => {
+    if (libraryOffset >= libraryLimit) {
+      libraryOffset -= libraryLimit;
+      loadLibrary();
+    }
+  });
+
+  document.getElementById("lib-next-btn").addEventListener("click", () => {
+    libraryOffset += libraryLimit;
+    loadLibrary();
+  });
+}
+
+async function loadLibrary() {
+  const search = document.getElementById("lib-search").value.trim();
+  const tag = document.getElementById("lib-tag-filter").value;
+  const level = document.getElementById("lib-level-filter").value;
+  const style = document.getElementById("lib-style-filter").value;
+
+  const params = new URLSearchParams({
+    limit: libraryLimit,
+    offset: libraryOffset
+  });
+  if (search) params.append("search", search);
+  if (tag) params.append("tag", tag);
+  if (level) params.append("level", level);
+  if (style) params.append("style", style);
+
+  try {
+    const res = await fetch(`/api/songs?${params.toString()}`);
+    const data = await res.json();
+    renderLibrary(data.songs || []);
+  } catch (e) {
+    console.error("Failed to load library:", e);
+  }
+}
+
+function renderLibrary(songs) {
+  const tbody = document.getElementById("library-table-body");
+  if (!songs || songs.length === 0) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 2rem;">
+          没有找到符合筛选条件的曲目
+        </td>
+      </tr>
+    `;
+    document.getElementById("lib-count-text").innerText = `第 ${libraryOffset + 1} 项起 (无数据)`;
+    return;
+  }
+
+  tbody.innerHTML = songs.map(s => {
+    const spCharts = (s.charts || []).filter(c => c.style === "SP");
+    const dpCharts = (s.charts || []).filter(c => c.style === "DP");
+
+    const formatCharts = (charts, isSp = false) => {
+      if (!charts.length) return `<span style="color: var(--text-muted);">-</span>`;
+      return charts.map(c => {
+        let diffColor = "#66bb6a";
+        if (c.difficulty === "HYPER") diffColor = "#ffa726";
+        if (c.difficulty === "ANOTHER") diffColor = "#ef5350";
+        if (c.difficulty === "LEGGENDARIA") diffColor = "#c084fc";
+
+        const notesLabel = isSp ? `${c.notes * 2}n (SP ${c.notes}n)` : `${c.notes}n`;
+
+        return `
+          <div style="margin-bottom: 0.2rem; font-size: 0.85rem;">
+            <b style="color: ${diffColor};">${c.difficulty.slice(0, 1)}</b>
+            <span>L${c.level}</span>
+            <span style="color: var(--text-secondary); font-size: 0.8rem;">(${notesLabel})</span>
+          </div>
+        `;
+      }).join("");
+    };
+
+    return `
+      <tr>
+        <td>
+          <div style="font-weight: 700; font-size: 1rem;">
+            ${escapeHtml(s.title)}
+            ${s.subtitle ? `<span style="font-size: 0.8rem; color: #58a6ff; font-weight: 600; margin-left: 0.4rem;">${escapeHtml(s.subtitle)}</span>` : ""}
+          </div>
+          <div style="font-size: 0.8rem; color: var(--text-secondary);">${s.artist || "-"}</div>
+        </td>
+        <td>
+          <div>${s.version_name || "-"}</div>
+          <div style="font-size: 0.75rem; color: var(--text-muted);">${s.genre || ""}</div>
+        </td>
+        <td>
+          <span class="tag-pill tag-${s.tag}">${s.tag_cn}</span>
+        </td>
+        <td style="font-family: monospace; font-size: 0.85rem;">${s.bpm || "-"}</td>
+        <td>${formatCharts(spCharts, true)}</td>
+        <td>${formatCharts(dpCharts, false)}</td>
+      </tr>
+    `;
+  }).join("");
+
+  document.getElementById("lib-count-text").innerText = `正在显示第 ${libraryOffset + 1} - ${libraryOffset + songs.length} 项`;
+}
+
+// ==============================================================
+// TAB: DBR DIFFICULTY TABLE (小狗狗DBR難易度表)
+// ==============================================================
+
+let currentDbrData = null;
+let currentDbrBattleMode = "DBR";
+let currentDbrChapter = "";
+let currentDbrLevel = "";
+let currentDbrLamp = "";
+let currentDbrSearch = "";
+let currentDbrAvail = "AC_PLAYABLE";
+let currentDbrVersion = "";
+let currentDbrSort = "level_title";
+let currentDbrCheckCn = false;
+let selectedModalChart = null;
+let pendingModalRecognition = null;
+
+const IIDX_VERSION_OPTIONS = [
+  { value: "34", label: "34 ZINRAI" },
+  { value: "33", label: "33 Sparkle Shower" },
+  { value: "32", label: "32 Pinky Crush" },
+  { value: "31", label: "31 EPOLIS" },
+  { value: "30", label: "30 RESIDENT" },
+  { value: "29", label: "29 CastHour" },
+  { value: "28", label: "28 BISTROVER" },
+  { value: "27", label: "27 HEROIC VERSE" },
+  { value: "26", label: "26 Rootage" },
+  { value: "25", label: "25 CANNON BALLERS" },
+  { value: "24", label: "24 SINOBUZ" },
+  { value: "23", label: "23 copula" },
+  { value: "22", label: "22 PENDUAL" },
+  { value: "21", label: "21 SPADA" },
+  { value: "20", label: "20 tricoro" },
+  { value: "19", label: "19 Lincle" },
+  { value: "18", label: "18 Resort Anthem" },
+  { value: "17", label: "17 SIRIUS" },
+  { value: "16", label: "16 EMPRESS" },
+  { value: "15", label: "15 DJ TROOPERS" },
+  { value: "14", label: "14 GOLD" },
+  { value: "13", label: "13 DistorteD" },
+  { value: "12", label: "12 HAPPY SKY" },
+  { value: "11", label: "11 IIDX RED" },
+  { value: "10", label: "10th Style" },
+  { value: "9", label: "9th Style" },
+  { value: "8", label: "8th Style" },
+  { value: "7", label: "7th Style" },
+  { value: "6", label: "6th Style" },
+  { value: "5", label: "5th Style" },
+  { value: "4", label: "4th Style" },
+  { value: "3", label: "3rd Style" },
+  { value: "2", label: "2nd Style" },
+  { value: "1", label: "1st Style / Substream" },
+  { value: "0", label: "CS (家用版)" }
+];
+
+function ensureVersionSelectPopulated(selectId) {
+  const sel = document.getElementById(selectId);
+  if (!sel || sel.options.length > 1) return;
+  for (const opt of IIDX_VERSION_OPTIONS) {
+    const o = document.createElement("option");
+    o.value = opt.value;
+    o.textContent = opt.label;
+    sel.appendChild(o);
+  }
+}
+
+function getVersionSortOrder(version) {
+  return Number(version);
+}
+
+function matchChartAvail(ch, availMode) {
+  if (!availMode || availMode === "ALL") return true;
+  if (availMode === "AC_PLAYABLE") return Boolean(ch.in_ac || ch.availability === "AC");
+  if (availMode === "INF_PLAYABLE") return Boolean(ch.in_inf || ch.availability === "INF");
+  if (availMode === "INF_ONLY") return ch.availability === "INF";
+  if (availMode === "DEL_ONLY") return ch.availability === "DEL";
+  return ch.availability === availMode;
+}
+
+function matchChartSearchText(ch, query) {
+  if (!query) return true;
+  const qRaw = query.trim().toLowerCase();
+  const qNorm = qRaw.normalize("NFKC");
+  const tNorm = (ch.song_title || "").normalize("NFKC").toLowerCase();
+  const rNorm = (ch.raw_title || "").normalize("NFKC").toLowerCase();
+  const subNorm = (ch.subtitle || "").normalize("NFKC").toLowerCase();
+  const keyNorm = (ch.song_key || "").toLowerCase();
+
+  if (tNorm.includes(qRaw) || tNorm.includes(qNorm) ||
+      rNorm.includes(qRaw) || rNorm.includes(qNorm) ||
+      subNorm.includes(qRaw) || subNorm.includes(qNorm) ||
+      keyNorm.includes(qRaw) || keyNorm.includes(qNorm)) {
+    return true;
+  }
+  if ((qRaw.includes("matsuken") || qRaw.includes("matuken")) && (tNorm.includes("マツケン") || keyNorm.includes("matuken"))) {
+    return true;
+  }
+  return false;
+}
+
+function sortTierCharts(charts, sortMode) {
+  const arr = charts.slice();
+  arr.sort((a, b) => {
+    if (sortMode === "ver_desc") {
+      const va = getVersionSortOrder(a.version);
+      const vb = getVersionSortOrder(b.version);
+      if (vb !== va) return vb - va;
+    } else if (sortMode === "ver_asc") {
+      const va = getVersionSortOrder(a.version);
+      const vb = getVersionSortOrder(b.version);
+      if (va !== vb) return va - vb;
+    } else if (sortMode === "lamp_desc") {
+      if ((b.rank || 0) !== (a.rank || 0)) return (b.rank || 0) - (a.rank || 0);
+    } else if (sortMode === "lamp_asc") {
+      if ((a.rank || 0) !== (b.rank || 0)) return (a.rank || 0) - (b.rank || 0);
+    }
+    if ((b.level || 0) !== (a.level || 0)) return (b.level || 0) - (a.level || 0);
+    return (a.song_title || "").localeCompare(b.song_title || "", "ja");
+  });
+  return arr;
+}
+
+function computeDynamicStats(tiers, availMode, versionFilter, levelFilter, checkCn) {
+  let total = 0;
+  let cleared = 0;
+  let greenCleared = 0;
+  const lamps = { "FC": 0, "EXH": 0, "H-CLEAR": 0, "CLEAR": 0, "E-CLEAR": 0, "A-CLEAR": 0, "FAILED": 0, "NO_PLAY": 0 };
+  const chapters = {};
+  const tierStats = {};
+
+  for (const t of (tiers || [])) {
+    let tTotal = 0;
+    let tCleared = 0;
+    let tGreen = 0;
+    for (const ch of (t.charts || [])) {
+      if (!matchChartAvail(ch, availMode)) continue;
+      if (versionFilter && String(ch.version) !== String(versionFilter)) continue;
+      if (levelFilter && ch.level !== parseInt(levelFilter)) continue;
+      if (checkCn && !ch.is_cn_isolated) continue;
+
+      total++;
+      tTotal++;
+      lamps[ch.lamp] = (lamps[ch.lamp] || 0) + 1;
+      if (ch.rank >= 2) { cleared++; tCleared++; }
+      if (ch.rank >= 3) { greenCleared++; tGreen++; }
+    }
+    tierStats[t.tier] = {
+      total: tTotal,
+      cleared: tCleared,
+      green_cleared: tGreen,
+      green_clear_rate: tTotal > 0 ? Number((tGreen / tTotal * 100).toFixed(1)) : 0.0
+    };
+    const chName = t.chapter || "";
+    if (!chapters[chName]) chapters[chName] = { chapter: chName, total: 0, cleared: 0, green_cleared: 0 };
+    chapters[chName].total += tTotal;
+    chapters[chName].cleared += tCleared;
+    chapters[chName].green_cleared += tGreen;
+  }
+
+  return {
+    summary: {
+      total_charts: total,
+      cleared_charts: cleared,
+      green_cleared_charts: greenCleared,
+      clear_rate: total > 0 ? Number((cleared / total * 100).toFixed(2)) : 0.0,
+      green_clear_rate: total > 0 ? Number((greenCleared / total * 100).toFixed(2)) : 0.0,
+      lamp_breakdown: lamps,
+      chapters: Object.values(chapters)
+    },
+    tierStats
+  };
+}
+
+// Track collapse state per tier (default: "未划分" collapsed, classified tiers expanded)
+let dbrTierCollapsed = {
+  "未划分": true
+};
+// Track pagination limit for 未划分 to keep DOM blazing fast
+let unassignedDisplayLimit = 80;
+
+async function loadDbrTable() {
+  ensureVersionSelectPopulated("dbr-version-select");
+  const container = document.getElementById("dbr-tiers-container");
+  if (!currentDbrData) {
+    container.innerHTML = `
+      <div style="text-align: center; padding: 3rem; color: var(--text-secondary);">
+        <div class="spinner"></div>
+        <div style="margin-top: 1rem;">正在加载 DBR 难易度表点灯数据...</div>
+      </div>
+    `;
+  }
+
+  try {
+    const uid = getCurrentUserId();
+    const url = `/api/dbr-table?battle_type=${currentDbrBattleMode}&user_id=${uid}`;
+    const res = await fetch(url);
+    const data = await res.json();
+    currentDbrData = data;
+    renderDbrTiers();
+  } catch (err) {
+    console.error("Failed to load DBR table:", err);
+    container.innerHTML = `
+      <div style="text-align: center; padding: 2rem; color: #ff5252;">
+        加载 DBR 难易度表失败，请检查网络或后端状态。
+      </div>
+    `;
+  }
+}
+
+function setDbrBattleMode(mode) {
+  currentDbrBattleMode = mode;
+  document.getElementById("dbr-mode-dbr").className = "btn-secondary" + (mode === "DBR" ? " active" : "");
+  document.getElementById("dbr-mode-dbm").className = "btn-secondary" + (mode === "DBM" ? " active" : "");
+  document.getElementById("dbr-mode-all").className = "btn-secondary" + (mode === "ALL" ? " active" : "");
+  loadDbrTable();
+}
+
+function renderLampStackedBar(containerId, lamps) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+
+  const specs = [
+    { key: "FC", cls: "fc", label: "FULL COMBO" },
+    { key: "EXH", cls: "exh", label: "EX HARD" },
+    { key: "H-CLEAR", cls: "hard", label: "HARD CLEAR" },
+    { key: "CLEAR", cls: "clear", label: "CLEAR" },
+    { key: "E-CLEAR", cls: "easy", label: "EASY CLEAR" },
+    { key: "A-CLEAR", cls: "assist", label: "ASSIST CLEAR" },
+    { key: "FAILED", cls: "failed", label: "FAILED" },
+    { key: "NO_PLAY", cls: "noplay", label: "NO PLAY" }
+  ];
+
+  const total = specs.reduce((sum, s) => sum + (Number((lamps || {})[s.key]) || 0), 0);
+  if (total <= 0) {
+    el.innerHTML = `<div class="lamp-stacked-bar"></div>`;
+    return;
+  }
+
+  const segs = specs
+    .map(s => {
+      const count = Number((lamps || {})[s.key]) || 0;
+      if (count <= 0) return "";
+      const pct = ((count / total) * 100).toFixed(1);
+      return `<div class="lamp-bar-seg ${s.cls}" style="flex: ${count} 0 0%;" title="${s.label}: ${count} (${pct}%)">${count}</div>`;
+    })
+    .filter(Boolean)
+    .join("");
+
+  el.innerHTML = `<div class="lamp-stacked-bar">${segs}</div>`;
+}
+
+function renderDbrOverview(summary) {
+  if (!summary) return;
+  document.getElementById("dbr-stat-total").innerText = summary.total_charts.toLocaleString();
+
+  renderLampStackedBar("dbr-lamp-bar", summary.lamp_breakdown || {});
+
+  // Chapter badges
+  const chMap = {};
+  (summary.chapters || []).forEach(ch => {
+    chMap[ch.chapter] = `${ch.green_cleared}/${ch.total}`;
+  });
+  document.getElementById("ch-badge-all").innerText = `${summary.green_cleared_charts}/${summary.total_charts}`;
+  document.getElementById("ch-badge-alien").innerText = chMap["外星人篇"] || "0";
+  document.getElementById("ch-badge-kaiden").innerText = chMap["皆传篇"] || "0";
+  document.getElementById("ch-badge-adv").innerText = chMap["进阶篇"] || "0";
+  document.getElementById("ch-badge-intro").innerText = chMap["入门篇"] || "0";
+  document.getElementById("ch-badge-unassigned").innerText = chMap["未划分"] || "0";
+}
+
+function renderDbrTierNav(tiers, tierStats = {}) {
+  const navContainer = document.getElementById("dbr-tier-nav");
+  if (!navContainer || !tiers) return;
+
+  navContainer.innerHTML = tiers.map(t => {
+    let chClass = "unassigned";
+    if (t.chapter === "外星人篇") chClass = "alien";
+    else if (t.chapter === "皆传篇") chClass = "kaiden";
+    else if (t.chapter === "进阶篇") chClass = "adv";
+    else if (t.chapter === "入门篇") chClass = "intro";
+
+    const st = tierStats[t.tier] || t;
+    const isAllClear = st.total > 0 && st.green_cleared === st.total;
+    const extraClass = isAllClear ? " all-cleared" : "";
+
+    return `
+      <button class="tier-nav-pill ${chClass}${extraClass}" onclick="jumpToTier('${t.tier}')" title="${t.chapter} - ${t.tier}: 已绿灯通关 ${st.green_cleared}/${st.total}">
+        <span>${t.tier}</span>
+        <span style="font-size: 0.7rem; opacity: 0.85;">${st.green_cleared}/${st.total}</span>
+      </button>
+    `;
+  }).join("");
+}
+
+function filterDbrChapter(chapter) {
+  currentDbrChapter = chapter;
+  document.querySelectorAll(".dbr-ch-btn").forEach(btn => {
+    if (btn.getAttribute("data-ch") === chapter) {
+      btn.classList.add("active");
+    } else {
+      btn.classList.remove("active");
+    }
+  });
+  renderDbrTiers();
+}
+
+function onDbrFilterChange() {
+  currentDbrLevel = document.getElementById("dbr-level-select").value;
+  currentDbrLamp = document.getElementById("dbr-lamp-select").value;
+  currentDbrAvail = document.getElementById("dbr-avail-select")?.value || "AC_PLAYABLE";
+  currentDbrVersion = document.getElementById("dbr-version-select")?.value || "";
+  currentDbrSort = document.getElementById("dbr-sort-select")?.value || "level_title";
+  currentDbrCheckCn = document.getElementById("dbr-check-cn").checked;
+  renderDbrTiers();
+}
+
+function onDbrSearchInput() {
+  const input = document.getElementById("dbr-search-input");
+  currentDbrSearch = input.value.trim().toLowerCase();
+  document.getElementById("dbr-clear-search").style.display = currentDbrSearch ? "block" : "none";
+  renderDbrTiers();
+}
+
+function clearDbrSearch() {
+  document.getElementById("dbr-search-input").value = "";
+  currentDbrSearch = "";
+  document.getElementById("dbr-clear-search").style.display = "none";
+  renderDbrTiers();
+}
+
+function jumpToTier(tierName) {
+  // If chapter filter is active and doesn't match this tier, reset chapter filter to all
+  if (currentDbrChapter) {
+    const tierObj = (currentDbrData?.tiers || []).find(t => t.tier === tierName);
+    if (tierObj && tierObj.chapter !== currentDbrChapter) {
+      filterDbrChapter("");
+    }
+  }
+
+  // Ensure tier is expanded
+  dbrTierCollapsed[tierName] = false;
+  renderDbrTiers();
+
+  setTimeout(() => {
+    const el = document.getElementById(`dbr-tier-sec-${tierName}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.style.borderColor = "var(--accent-cyan)";
+      el.style.boxShadow = "0 0 15px rgba(0, 229, 255, 0.4)";
+      setTimeout(() => {
+        el.style.borderColor = "";
+        el.style.boxShadow = "";
+      }, 1500);
+    }
+  }, 50);
+}
+
+function toggleTier(tierName) {
+  dbrTierCollapsed[tierName] = !dbrTierCollapsed[tierName];
+  const sec = document.getElementById(`dbr-tier-sec-${tierName}`);
+  if (sec) {
+    if (dbrTierCollapsed[tierName]) {
+      sec.classList.add("collapsed");
+    } else {
+      sec.classList.remove("collapsed");
+    }
+  }
+}
+
+function toggleAllDbrTiers(expand) {
+  (currentDbrData?.tiers || []).forEach(t => {
+    dbrTierCollapsed[t.tier] = !expand;
+  });
+  renderDbrTiers();
+}
+
+function loadMoreUnassigned() {
+  unassignedDisplayLimit += 100;
+  renderDbrTiers();
+}
+
+function renderDbrTiers() {
+  const container = document.getElementById("dbr-tiers-container");
+  if (!currentDbrData || !currentDbrData.tiers) return;
+
+  const tiers = currentDbrData.tiers;
+  const dyn = computeDynamicStats(tiers, currentDbrAvail, currentDbrVersion, currentDbrLevel, currentDbrCheckCn);
+  renderDbrOverview(dyn.summary);
+  renderDbrTierNav(tiers, dyn.tierStats);
+
+  let visibleTiersHtml = [];
+
+  for (const t of tiers) {
+    // Chapter filter
+    if (currentDbrChapter && t.chapter !== currentDbrChapter) continue;
+
+    // Filter charts
+    const filteredCharts = sortTierCharts(t.charts.filter(ch => {
+      if (currentDbrLevel && ch.level !== parseInt(currentDbrLevel)) return false;
+      if (currentDbrCheckCn && !ch.is_cn_isolated) return false;
+      if (!matchChartAvail(ch, currentDbrAvail)) return false;
+      if (currentDbrVersion && String(ch.version) !== String(currentDbrVersion)) return false;
+      if (!matchChartSearchText(ch, currentDbrSearch)) return false;
+      if (currentDbrLamp) {
+        const l = currentDbrLamp;
+        if (l === "green_cleared" && ch.rank < 3) return false;
+        if (l === "cleared" && ch.rank < 2) return false;
+        if (l === "not_cleared" && ch.rank >= 2) return false;
+        if (l === "noplay" && ch.lamp !== "NO_PLAY") return false;
+        if (l === "failed" && ch.lamp !== "FAILED") return false;
+        if (l === "assist" && ch.lamp !== "A-CLEAR") return false;
+        if (l === "easy" && ch.lamp !== "E-CLEAR") return false;
+        if (l === "clear" && ch.lamp !== "CLEAR") return false;
+        if (l === "hard" && ch.lamp !== "H-CLEAR" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
+        if (l === "exh" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
+        if (l === "fc" && ch.lamp !== "FC") return false;
+      }
+      return true;
+    }), currentDbrSort);
+
+    const st = dyn.tierStats[t.tier] || t;
+
+    // If searching or filtering and no charts match in this tier, skip
+    if (filteredCharts.length === 0) {
+      continue;
+    }
+
+    let chBadgeClass = "unassigned";
+    if (t.chapter === "外星人篇") chBadgeClass = "alien";
+    else if (t.chapter === "皆传篇") chBadgeClass = "kaiden";
+    else if (t.chapter === "进阶篇") chBadgeClass = "adv";
+    else if (t.chapter === "入门篇") chBadgeClass = "intro";
+
+    const isCollapsed = dbrTierCollapsed[t.tier] ?? (t.tier === "未划分");
+    const collapsedClass = isCollapsed ? " collapsed" : "";
+
+    // Handle large unassigned list with pagination button
+    let displayCharts = filteredCharts;
+    let hasMoreUnassigned = false;
+    if (t.tier === "未划分" && filteredCharts.length > unassignedDisplayLimit) {
+      displayCharts = filteredCharts.slice(0, unassignedDisplayLimit);
+      hasMoreUnassigned = true;
+    }
+
+    const chartsHtml = displayCharts.map(ch => renderChartCard(ch, t)).join("");
+
+    visibleTiersHtml.push(`
+      <div class="dbr-tier-section${collapsedClass}" id="dbr-tier-sec-${t.tier}">
+        <div class="dbr-tier-header" onclick="toggleTier('${t.tier}')">
+          <div class="tier-badge ${chBadgeClass}">${t.tier}</div>
+          <div class="tier-meta">
+            <span class="tier-chapter-tag">${t.chapter}</span>
+            ${t.ref_level ? `<span class="tier-ref-level">${t.ref_level}</span>` : ""}
+            <span class="tier-counts">
+              通关: <b>${st.green_cleared}</b> / ${st.total} (${st.green_clear_rate}%)
+              ${filteredCharts.length !== st.total ? `<span style="color: var(--accent-cyan); font-size: 0.75rem; margin-left: 0.4rem;">(匹配 ${filteredCharts.length})</span>` : ""}
+            </span>
+          </div>
+
+          <div class="tier-progress-bar">
+            <div class="tier-progress-fill" style="width: ${st.green_clear_rate}%;"></div>
+          </div>
+
+          <button type="button" class="tier-bingo-btn" onclick="event.stopPropagation(); openBingoModal('DBR', '${escapeHtml(t.tier)}')" title="从 ${escapeHtml(t.tier)} 随机抽歌创建 Bingo">
+            🎲 Bingo
+          </button>
+
+          <div class="tier-collapse-arrow">▼</div>
+        </div>
+
+        <div class="dbr-charts-grid">
+          ${chartsHtml}
+          ${hasMoreUnassigned ? `
+            <div style="grid-column: 1 / -1; text-align: center; padding: 1rem;">
+              <button class="btn-secondary" onclick="loadMoreUnassigned()">
+                ⬇️ 加载更多「未划分」曲目 (当前已显示 ${displayCharts.length} / ${filteredCharts.length} 首)
+              </button>
+            </div>
+          ` : ""}
+        </div>
+      </div>
+    `);
+  }
+
+  if (visibleTiersHtml.length === 0) {
+    container.innerHTML = `
+      <div style="text-align: center; padding: 3rem; color: var(--text-muted); background: var(--bg-card); border-radius: 8px;">
+        🔍 没有找到符合当前筛选条件的曲目。
+      </div>
+    `;
+  } else {
+    container.innerHTML = visibleTiersHtml.join("");
+  }
+}
+
+function formatSongVersion(version, versionName) {
+  const v = Number(version);
+  const name = versionName || "";
+  if (v === 1) return "1st Style / Substream";
+  if (v >= 2 && v <= 10) return name || `${v}th Style`;
+  if (v === 33) return "33 Sparkle Shower";
+  if (v === 34) return "34 ZINRAI";
+  if (v >= 11) return `${v} ${name}`;
+  if (v === 0) return "CS";
+  return name || "-";
+}
+
+function renderChartCard(ch, tier) {
+  const lampClass = getLampCardClass(ch.lamp);
+  const diffChar = ch.difficulty.slice(0, 1);
+  const diffBadgeClass = `card-diff-${diffChar}`;
+
+  const verLabel = formatSongVersion(ch.version, ch.version_name);
+  let bottomLeftText = `<span>${escapeHtml(verLabel)}</span>`;
+  const isStreaming = ch.is_streaming || ch.source === "streaming" || (typeof ch.image_path === "string" && ch.image_path.startsWith("stream:"));
+  if (isStreaming && ch.score && ch.score > 0) {
+    bottomLeftText = `<span>${escapeHtml(verLabel)} · <b class="card-score-val" title="🎥 直播流识别成绩" style="color: #00e5ff;">🎥 ${ch.score}</b>${ch.dj_level ? ` (${ch.dj_level})` : ""}</span>`;
+  } else if (ch.has_image && ch.score && ch.score > 0) {
+    const sourceIcon = typeof ch.image_path === "string" && ch.image_path.startsWith("local://") ? "📱" : "📷";
+    const sourceTitle = sourceIcon === "📱" ? "设备本地识别成绩" : "照片实录成绩";
+    bottomLeftText = `<span>${escapeHtml(verLabel)} · <b class="card-score-val" title="${sourceTitle}">${sourceIcon} ${ch.score}</b>${ch.dj_level ? ` (${ch.dj_level})` : ""}</span>`;
+  } else if ((ch.is_manual || (ch.lamp && ch.lamp !== "NO_PLAY")) && !ch.score) {
+    bottomLeftText = `<span>${escapeHtml(verLabel)} · <span class="card-manual-tag" title="⚡ 手动点灯 (未拍照存分)">⚡点灯</span></span>`;
+  }
+
+  // Escape title for html
+  const safeTitle = escapeHtml(ch.song_title);
+  const safeBase = escapeHtml(ch.base_title || ch.song_title);
+  const safeSub = escapeHtml(ch.subtitle || "");
+
+  let tagBadgeHtml = "";
+  if (ch.availability === "INF") {
+    tagBadgeHtml = `<span class="card-tag-inf" title="INFINITAS 收录曲 (现行街机未收录)">INF</span>`;
+  } else if (ch.availability === "DEL") {
+    tagBadgeHtml = `<span class="card-tag-del" title="街机 / INF 均未收录 (CS独占或版权削除)">DEL</span>`;
+  }
+
+  let titleHtml = `<div class="card-title-text" title="${safeTitle}">${safeTitle}</div>`;
+  if (ch.subtitle) {
+    titleHtml = `
+      <div class="card-title-text" title="${safeTitle}">
+        <span class="card-title-main">${safeBase}</span>
+        <span class="card-title-sub">${safeSub}</span>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="dbr-chart-card ${lampClass}" id="card-${ch.song_key}-${ch.difficulty}" onclick="openDbrModalByKey('${ch.song_key}', '${ch.difficulty}')">
+      <div class="card-top-row">
+        <div class="card-badges-left">
+          <span class="card-diff-badge ${diffBadgeClass}">${diffChar}</span>
+          <span class="card-lvl-badge">☆${ch.level}</span>
+          ${ch.is_cn_isolated ? `<span class="card-tag-cn" title="CN隔離 谱面">CN</span>` : ""}
+          ${tagBadgeHtml}
+        </div>
+        <span class="card-lamp-badge ${getLampPillClass(ch.lamp)}">${formatLampShort(ch.lamp)}</span>
+      </div>
+
+      ${titleHtml}
+
+      <div class="card-bottom-row">
+        ${bottomLeftText}
+        <div class="card-bottom-right">
+          ${ch.dbm_label ? `<span class="card-sub-tier-label" title="DBM 难易度表档位">${escapeHtml(ch.dbm_label)}</span>` : ""}
+          <span class="card-main-tier-label">${tier.tier}</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function getLampCardClass(lamp) {
+  switch (lamp) {
+    case "FC": return "lamp-fc";
+    case "EXH": return "lamp-exh";
+    case "H-CLEAR": return "lamp-hard";
+    case "CLEAR": return "lamp-clear";
+    case "E-CLEAR": return "lamp-easy";
+    case "A-CLEAR": return "lamp-assist";
+    case "FAILED": return "lamp-failed";
+    default: return "lamp-noplay";
+  }
+}
+
+function getLampPillClass(lamp) {
+  switch (lamp) {
+    case "FC": return "fc";
+    case "EXH": return "exh";
+    case "H-CLEAR": return "hard";
+    case "CLEAR": return "clear";
+    case "E-CLEAR": return "easy";
+    case "A-CLEAR": return "assist";
+    case "FAILED": return "failed";
+    default: return "noplay";
+  }
+}
+
+function formatLampShort(lamp) {
+  switch (lamp) {
+    case "FC": return "FC";
+    case "EXH": return "EXH";
+    case "H-CLEAR": return "HARD";
+    case "CLEAR": return "CLEAR";
+    case "E-CLEAR": return "E-CLR";
+    case "A-CLEAR": return "A-CLR";
+    case "FAILED": return "FAIL";
+    default: return "NO PLAY";
+  }
+}
+
+function escapeHtml(str) {
+  if (!str) return "";
+  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+}
+
+// ----------------- DBR QUICK LAMP & DETAIL MODAL -----------------
+
+function openDbrModalByKey(songKey, difficulty) {
+  // Find chart and tier
+  if (!currentDbrData || !currentDbrData.tiers) return;
+  for (const t of currentDbrData.tiers) {
+    for (const ch of t.charts) {
+      if (ch.song_key === songKey && ch.difficulty === difficulty) {
+        openDbrModal(ch, t);
+        return;
+      }
+    }
+  }
+}
+
+function updateModalScoreDisplay(chart) {
+  const lampPill = document.getElementById("modal-current-lamp");
+  if (lampPill) {
+    lampPill.innerHTML = `<span class="card-lamp-badge ${getLampPillClass(chart.lamp)}" style="font-size: 0.9rem; padding: 0.2rem 0.6rem;">${chart.lamp}</span>`;
+  }
+
+  const sourcePill = document.getElementById("modal-source-pill");
+  const scoreEl = document.getElementById("modal-current-score");
+  const descEl = document.getElementById("modal-source-desc");
+  const viewPhotoBtn = document.getElementById("modal-view-photo-btn");
+
+  const isStreaming = chart.source === "streaming" || chart.is_streaming || (typeof chart.image_path === "string" && chart.image_path.startsWith("stream:"));
+  const hasPhoto = Boolean((chart.source === "photo" || chart.has_image) && chart.score && chart.score > 0 && !isStreaming);
+  const isLocalPhoto = typeof chart.image_path === "string" && chart.image_path.startsWith("local://");
+  const hasScore = Boolean(chart.score && chart.score > 0);
+  const isManual = Boolean((chart.is_manual || (chart.lamp && chart.lamp !== "NO_PLAY")) && !hasScore);
+
+  if (isStreaming) {
+    if (sourcePill) sourcePill.innerHTML = `<span class="badge-source-streaming">🎥 直播流识别</span>`;
+    if (scoreEl) {
+      scoreEl.innerHTML = `
+        <span style="display: flex; align-items: baseline; gap: 0.6rem;">
+          <b style="color: var(--accent-cyan); font-size: 1.3rem;">EX ${chart.score}</b>
+          <span style="color: var(--text-secondary); font-size: 0.9rem;">(${chart.score_rate || "-"}%) · DJ: <b style="color: var(--accent-gold);">${chart.dj_level || "-"}</b></span>
+        </span>
+      `;
+    }
+    if (descEl) descEl.innerText = "💡 成绩由街机 YouTube 直播流状态机自动分析存库，已完整保存 EX 分数、判定明细与通关灯况。";
+    if (viewPhotoBtn) viewPhotoBtn.style.display = "none";
+  } else if (hasPhoto) {
+    if (sourcePill) sourcePill.innerHTML = isLocalPhoto
+      ? `<span class="badge-source-photo">📱 设备本地识别</span>`
+      : `<span class="badge-source-photo">📷 照片实录</span>`;
+    if (scoreEl) {
+      scoreEl.innerHTML = `
+        <span style="display: flex; align-items: baseline; gap: 0.6rem;">
+          <b style="color: var(--accent-cyan); font-size: 1.3rem;">EX ${chart.score}</b>
+          <span style="color: var(--text-secondary); font-size: 0.9rem;">(${chart.score_rate || "-"}%) · DJ: <b style="color: var(--accent-gold);">${chart.dj_level || "-"}</b></span>
+        </span>
+      `;
+    }
+    if (descEl) descEl.innerText = isLocalPhoto
+      ? "💡 成绩由设备本地 OCR 与 Gauge 分析识别，原图未上传。下方点灯仅修改通关状态。"
+      : "💡 分数与达成率由拍照识别精确录入。下方点灯仅修改通关状态，不会抹掉已有照片分数。";
+    if (viewPhotoBtn) viewPhotoBtn.style.display = chart.image_path && !chart.image_path.startsWith("local://") ? "inline-block" : "none";
+  } else if (isManual) {
+    if (sourcePill) sourcePill.innerHTML = `<span class="badge-source-manual">⚡ 手动点灯</span>`;
+    if (scoreEl) {
+      scoreEl.innerHTML = `
+        <span style="color: #ffb300; font-weight: 700; font-size: 1.05rem;">未录入 EX 分数</span>
+        <span style="font-size: 0.85rem; color: var(--text-muted); margin-left: 0.4rem;">(已手动标记通关灯)</span>
+      `;
+    }
+    if (descEl) descEl.innerText = "💡 分数只靠照片识别记录。此曲目已手动点灯，若要录入 EX 分、达成率与判定明细，请前往扫图存分。";
+    if (viewPhotoBtn) viewPhotoBtn.style.display = "none";
+  } else {
+    if (sourcePill) sourcePill.innerHTML = `<span style="font-size: 0.75rem; color: var(--text-muted);">⚪ 未游玩</span>`;
+    if (scoreEl) scoreEl.innerHTML = `<span style="color: var(--text-muted);">暂无记录</span>`;
+    if (descEl) descEl.innerText = "💡 点击下方通关灯直接完成手动点灯，无需输入分数。";
+    if (viewPhotoBtn) viewPhotoBtn.style.display = "none";
+  }
+}
+
+function updateModalToggleButtons(currentContext) {
+  const toggle = document.getElementById("modal-mode-toggle");
+  const dbrBtn = document.getElementById("modal-switch-dbr-btn");
+  const dbmBtn = document.getElementById("modal-switch-dbm-btn");
+  if (!toggle) return;
+  toggle.style.display = "inline-flex";
+  if (dbrBtn) {
+    dbrBtn.className = "modal-toggle-btn" + (currentContext === "DBR" ? " active" : "");
+  }
+  if (dbmBtn) {
+    dbmBtn.className = "modal-toggle-btn" + (currentContext === "DBM" ? " active" : "");
+  }
+}
+
+function switchModalContext(targetContext) {
+  if (!selectedModalChart) return;
+  if (selectedModalChart.context === targetContext) return;
+
+  const isDbm = targetContext === "DBM";
+  selectedModalChart.context = targetContext;
+
+  const dbrTier = selectedModalChart.dbr_tier || (selectedModalChart.context === "DBR" ? selectedModalChart.tier : "") || "未划分";
+  const dbrChapter = selectedModalChart.dbr_chapter || (selectedModalChart.context === "DBR" ? selectedModalChart.chapter : "") || "未划分";
+  const dbmTier = selectedModalChart.dbm_tier || (selectedModalChart.context === "DBM" ? selectedModalChart.tier : "") || "未划分";
+  const dbmTable = selectedModalChart.dbm_table || (selectedModalChart.level ? `☆${selectedModalChart.level} DBM 难易度表` : "DBM 难易度表");
+  const dbmLabel = selectedModalChart.dbm_label || (dbmTier && dbmTier !== "未划分" ? (selectedModalChart.level ? `${selectedModalChart.level}DBM ${dbmTier}` : dbmTier) : "");
+
+  const tierBadgeEl = document.getElementById("modal-tier-badge");
+  if (isDbm) {
+    selectedModalChart.chapter = dbmTable;
+    selectedModalChart.tier = dbmTier;
+    const dbrSuffix = dbrTier && dbrTier !== "未划分" ? ` (DBR: ${dbrTier})` : "";
+    if (tierBadgeEl) tierBadgeEl.innerText = `DBM (右M) · ${dbmTable} · ${dbmTier}${dbrSuffix}`;
+  } else {
+    selectedModalChart.chapter = dbrChapter;
+    selectedModalChart.tier = dbrTier;
+    const dbmSuffix = dbmLabel ? ` (${dbmLabel})` : "";
+    if (tierBadgeEl) tierBadgeEl.innerText = `DBR · ${dbrChapter} · ${dbrTier}${dbmSuffix}`;
+  }
+
+  updateModalToggleButtons(targetContext);
+  loadChartVotesAndRender("modal-tier-vote-container", selectedModalChart.song_key, selectedModalChart.difficulty, targetContext);
+}
+
+function openDbrModal(chart, tier) {
+  pendingModalRecognition = null;
+  selectedModalChart = { ...chart, tier: tier.tier, chapter: tier.chapter, context: "DBR" };
+
+  const verStr = formatSongVersion(chart.version, chart.version_name);
+  const dbmSuffix = chart.dbm_label ? ` (${chart.dbm_label})` : "";
+  document.getElementById("modal-tier-badge").innerText = `DBR · ${tier.chapter} · ${tier.tier}${dbmSuffix}`;
+  document.getElementById("modal-song-title").innerText = chart.song_title;
+  document.getElementById("modal-song-meta").innerText = `${verStr} · ${chart.raw_title} · ID: #${chart.id}`;
+  document.getElementById("modal-diff-level").innerText = `${chart.difficulty} ☆${chart.level}`;
+  document.getElementById("modal-notes-count").innerText = `${chart.notes * 2} notes`;
+
+  const statusEl = document.getElementById("modal-scan-status");
+  if (statusEl) {
+    statusEl.style.display = "none";
+    statusEl.innerHTML = "";
+  }
+
+  updateModalScoreDisplay(chart);
+  updateModalToggleButtons("DBR");
+  document.getElementById("dbr-modal").style.display = "flex";
+
+  // Load Tier Voting & Comment Section
+  loadChartVotesAndRender("modal-tier-vote-container", chart.song_key, chart.difficulty, "DBR");
+}
+
+function closeDbrModal(e) {
+  if (e && e.target && e.target.id !== "dbr-modal" && !e.target.classList.contains("modal-close-btn")) {
+    return;
+  }
+  pendingModalRecognition = null;
+  document.getElementById("dbr-modal").style.display = "none";
+  const statusEl = document.getElementById("modal-scan-status");
+  if (statusEl) {
+    statusEl.style.display = "none";
+    statusEl.innerHTML = "";
+  }
+  const toggle = document.getElementById("modal-mode-toggle");
+  if (toggle) toggle.style.display = "none";
+  selectedModalChart = null;
+}
+
+async function setQuickLamp(lamp) {
+  if (!selectedModalChart) return;
+
+  const isDbm = selectedModalChart.context === "DBM";
+  const songKey = selectedModalChart.song_key;
+  const difficulty = selectedModalChart.difficulty;
+  const battleType = isDbm ? "DBM" : "DBR";
+  const endpoint = isDbm ? "/api/dbm-table/lamp" : "/api/dbr-table/lamp";
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        song_key: songKey,
+        difficulty: difficulty,
+        lamp: lamp,
+        battle_type: battleType,
+        user_id: getCurrentUserId()
+      })
+    });
+    const result = await res.json();
+    if (result.success) {
+      selectedModalChart.lamp = lamp;
+      if (lamp === "NO_PLAY") {
+        selectedModalChart.has_image = false;
+        selectedModalChart.is_manual = false;
+        selectedModalChart.is_streaming = false;
+        selectedModalChart.score = null;
+        selectedModalChart.image_path = null;
+      } else if (!selectedModalChart.has_image && !selectedModalChart.is_streaming && !selectedModalChart.score) {
+        selectedModalChart.is_manual = true;
+      }
+
+      updateModalScoreDisplay(selectedModalChart);
+
+      // Auto-refresh votes & comment section (and auto-expand proposal panel if unassigned)
+      loadChartVotesAndRender("modal-tier-vote-container", songKey, difficulty, battleType, true);
+
+      if (isDbm) {
+        if (selectedModalChart.level === 10 || (selectedModalChart.chapter && selectedModalChart.chapter.includes("10"))) {
+          loadDbm10Table();
+        } else {
+          loadDbm9Table();
+        }
+      } else {
+        loadDbrTable();
+      }
+      loadScores(); // Sync tab 1 scores
+    }
+  } catch (err) {
+    console.error("Failed to update quick lamp:", err);
+    alert("更新点灯失败，请检查连接");
+  }
+}
+
+function openPhotoModal(imgUrl, title) {
+  if (!imgUrl) return;
+  const modal = document.getElementById("photo-modal");
+  const img = document.getElementById("photo-modal-img");
+  const titleEl = document.getElementById("photo-modal-title");
+  if (img) img.src = imgUrl;
+  if (titleEl) titleEl.innerText = `📷 ${title || "成绩结算凭证"}`;
+  if (modal) modal.style.display = "flex";
+}
+
+function closePhotoModal(e) {
+  if (e && e.target && e.target.id !== "photo-modal" && !e.target.classList.contains("modal-close-btn")) {
+    return;
+  }
+  const modal = document.getElementById("photo-modal");
+  if (modal) modal.style.display = "none";
+}
+
+function viewCurrentModalPhoto() {
+  if (!selectedModalChart || !selectedModalChart.image_path) return;
+  openPhotoModal(selectedModalChart.image_path, selectedModalChart.song_title);
+}
+
+async function handleModalScanFile(file) {
+  if (!file || !selectedModalChart) return;
+  pendingModalRecognition = null;
+  const statusEl = document.getElementById("modal-scan-status");
+  if (statusEl) {
+    statusEl.style.display = "block";
+    statusEl.style.borderColor = "var(--accent-gold)";
+    statusEl.innerHTML = `
+      <div style="display: flex; align-items: center; gap: 0.6rem; color: var(--accent-gold); font-weight: 600;">
+        <span class="spinner" style="display: inline-block; width: 14px; height: 14px; border-width: 2px;"></span>
+        <span id="modal-scan-loading-text">正在优化与解析成绩图...</span>
+      </div>
+    `;
+  }
+
+  try {
+    const loadingText = document.getElementById("modal-scan-loading-text");
+    if (loadingText) loadingText.innerText = "正在压缩与预处理照片...";
+    const compressedBlob = await compressImageForUpload(file, 1440, 0.85);
+
+    let data = null;
+    // Device-local OCR only (fast, zero cloud CPU load)
+    if (typeof window.recognizeIIDXLocally === "function") {
+      if (loadingText) loadingText.innerText = "正在设备本地识别成绩图...";
+      data = await recognizeIIDXLocally(compressedBlob);
+    } else {
+      throw new Error("浏览器本地识别引擎未加载，请刷新页面重试");
+    }
+
+    if (!data || !data.success || !data.is_battle) {
+      if (statusEl) {
+        statusEl.style.display = "block";
+        statusEl.style.borderColor = "#ff5252";
+        const failReason = data.is_battle === false
+          ? "非 BATTLE 模式成绩图（仅收录 DBM/DBR 模式）"
+          : "未能完整提取有效 EX 分数或数学校验未通过";
+        statusEl.innerHTML = `
+          <div style="color: #ff5252; font-weight: 700;">
+            ❌ 识别失败: ${failReason}
+          </div>
+        `;
+      }
+      return;
+    }
+
+    pendingModalRecognition = data;
+    const isCurrentChart = data.song_key === selectedModalChart.song_key &&
+      data.difficulty === selectedModalChart.difficulty;
+    if (statusEl) {
+      statusEl.style.display = "block";
+      statusEl.style.borderColor = "var(--accent-gold)";
+      const note = isCurrentChart
+        ? `✅ 识别成功，请确认后同步成绩字段。` 
+        : `⚠️ 识别到《${escapeHtml(data.title)}》[${escapeHtml(data.difficulty)}]，与当前曲目不同；确认后将存入识别出的曲目。`;
+
+      statusEl.innerHTML = `
+        <div style="color: var(--accent-gold); font-weight: 700; margin-bottom: 0.25rem;">
+          ${note}
+        </div>
+        <div style="font-size: 0.8rem; color: var(--text-secondary); display: flex; gap: 0.6rem; flex-wrap: wrap;">
+          <span>真灯: <b style="color: #fff;">${escapeHtml(data.true_lamp)}</b></span>
+          <span>EX: <b style="color: var(--accent-cyan);">${data.ex_score}</b> (${data.score_rate}%)</span>
+          <span>模式: <b>${escapeHtml(data.battle_type)}</b></span>
+          <span>判定: PG ${data.pgreat} / GR ${data.great}</span>
+        </div>
+        <button type="button" class="btn-primary" onclick="confirmModalRecognition()" style="margin-top: 0.6rem;">
+          确认并同步成绩字段
+        </button>
+      `;
+    }
+  } catch (err) {
+    console.error("Modal scan error:", err);
+    if (statusEl) {
+      statusEl.style.display = "block";
+      statusEl.style.borderColor = "#ff5252";
+      statusEl.innerHTML = `<div style="color: #ff5252;">识别出错: ${escapeHtml(err.message || err)}</div>`;
+    }
+  }
+}
+
+async function confirmModalRecognition() {
+  if (!pendingModalRecognition || !selectedModalChart) return;
+  const data = pendingModalRecognition;
+  const statusEl = document.getElementById("modal-scan-status");
+  try {
+    await saveScoreData(data);
+    if (data.song_key === selectedModalChart.song_key &&
+        data.difficulty === selectedModalChart.difficulty) {
+      selectedModalChart.lamp = data.true_lamp;
+      selectedModalChart.has_image = true;
+      selectedModalChart.is_manual = false;
+      selectedModalChart.score = data.ex_score;
+      selectedModalChart.score_rate = data.score_rate;
+      selectedModalChart.dj_level = data.dj_level;
+      selectedModalChart.image_path = "local://device";
+      updateModalScoreDisplay(selectedModalChart);
+      loadChartVotesAndRender(
+        "modal-tier-vote-container",
+        selectedModalChart.song_key,
+        selectedModalChart.difficulty,
+        selectedModalChart.context || "DBR",
+        true
+      );
+    }
+    if (selectedModalChart.context === "DBM") {
+      if (selectedModalChart.chapter && selectedModalChart.chapter.includes("10")) loadDbm10Table();
+      else loadDbm9Table();
+    } else {
+      loadDbrTable();
+    }
+    pendingModalRecognition = null;
+    if (statusEl) {
+      statusEl.style.borderColor = "#00e676";
+      statusEl.innerHTML = `<div style="color: #00e676; font-weight: 700;">✅ 成绩字段已同步；原图始终保留在本机。</div>`;
+    }
+  } catch (err) {
+    if (statusEl) {
+      statusEl.style.borderColor = "#ff5252";
+      statusEl.innerHTML += `<div style="color: #ff5252; margin-top: 0.4rem;">同步失败: ${escapeHtml(err.message || err)}</div>`;
+    }
+  }
+}
+
+function startLiveScanFromModal() {
+  closeDbrModal();
+  const scannerTabBtn = document.querySelector('[data-tab="tab-scanner"]');
+  if (scannerTabBtn) scannerTabBtn.click();
+  setTimeout(() => {
+    if (!liveMediaStream) {
+      startLiveCamera();
+    }
+  }, 250);
+}
+
+function setupModalScanEvents() {
+  const box = document.getElementById("modal-scan-box");
+  if (box) {
+    ["dragenter", "dragover"].forEach(name => {
+      box.addEventListener(name, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        box.classList.add("drag-over");
+      }, false);
+    });
+    ["dragleave", "drop"].forEach(name => {
+      box.addEventListener(name, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        box.classList.remove("drag-over");
+      }, false);
+    });
+    box.addEventListener("drop", (e) => {
+      const files = e.dataTransfer?.files;
+      if (files && files.length > 0) {
+        handleModalScanFile(files[0]);
+      }
+    });
+  }
+
+  // Paste image directly on modal
+  window.addEventListener("paste", (e) => {
+    const modal = document.getElementById("dbr-modal");
+    if (modal && modal.style.display !== "none" && selectedModalChart) {
+      const items = e.clipboardData?.items;
+      if (items) {
+        for (const item of items) {
+          if (item.type && item.type.indexOf("image") !== -1) {
+            const file = item.getAsFile();
+            if (file) {
+              handleModalScanFile(file);
+              break;
+            }
+          }
+        }
+      }
+    }
+  });
+}
+
+function goToScannerWithSong() {
+  if (!selectedModalChart) return;
+  closeDbrModal();
+  // Switch to Scanner tab
+  document.querySelectorAll(".nav-btn").forEach(b => {
+    if (b.getAttribute("data-tab") === "tab-scanner") b.click();
+  });
+}
+
+
+// ==============================================================
+// TAB: DBM ☆9 & ☆10 DIFFICULTY TABLES (小狗狗DBM難易度表 - 独立分Tab)
+// ==============================================================
+
+let currentDbm9Data = null;
+let currentDbm9Lamp = "";
+let currentDbm9Search = "";
+let currentDbm9Avail = "AC_PLAYABLE";
+let currentDbm9Version = "";
+let currentDbm9Sort = "level_title";
+let dbm9TierCollapsed = { "未划分": true };
+let unassignedDbm9Limit = 80;
+
+let currentDbm10Data = null;
+let currentDbm10Lamp = "";
+let currentDbm10Search = "";
+let currentDbm10Avail = "AC_PLAYABLE";
+let currentDbm10Version = "";
+let currentDbm10Sort = "level_title";
+let dbm10TierCollapsed = { "未划分": true };
+let unassignedDbm10Limit = 80;
+
+// ------------------- DBM ☆9 TABLE -------------------
+
+async function loadDbm9Table() {
+  ensureVersionSelectPopulated("dbm9-version-select");
+  const container = document.getElementById("dbm9-tiers-container");
+  if (!currentDbm9Data) {
+    container.innerHTML = `
+      <div style="text-align: center; padding: 3rem; color: var(--text-secondary);">
+        <div class="spinner"></div>
+        <div style="margin-top: 1rem;">正在加载 ☆9 DBM 难易度表数据...</div>
+      </div>
+    `;
+  }
+
+  try {
+    const uid = getCurrentUserId();
+    const res = await fetch("/api/dbm-table?table_name=" + encodeURIComponent("☆9 DBM 难易度表") + "&user_id=" + uid);
+    const data = await res.json();
+    currentDbm9Data = data;
+    renderDbm9Tiers();
+  } catch (err) {
+    console.error("Failed to load DBM9 table:", err);
+    container.innerHTML = `
+      <div style="text-align: center; padding: 2rem; color: #ff5252;">
+        加载 ☆9 DBM 难易度表失败，请检查网络或后端状态。
+      </div>
+    `;
+  }
+}
+
+function renderDbm9Overview(summary) {
+  if (!summary) return;
+  document.getElementById("dbm9-stat-total").innerText = summary.total_charts.toLocaleString();
+
+  renderLampStackedBar("dbm9-lamp-bar", summary.lamp_breakdown || {});
+}
+
+function renderDbm9TierNav(tiers, tierStats = {}) {
+  const navContainer = document.getElementById("dbm9-tier-nav");
+  if (!navContainer || !tiers) return;
+
+  navContainer.innerHTML = tiers.map(t => {
+    const chClass = t.tier === "未划分" ? "unassigned" : "adv";
+    const st = tierStats[t.tier] || t;
+    const isAllClear = st.total > 0 && st.green_cleared === st.total;
+    const extraClass = isAllClear ? " all-cleared" : "";
+
+    return `
+      <button class="tier-nav-pill ${chClass}${extraClass}" onclick="jumpToDbm9Tier('${t.tier}')" title="☆9 DBM ${t.tier}: 已绿灯通关 ${st.green_cleared}/${st.total}">
+        <span>${t.tier}</span>
+        <span style="font-size: 0.7rem; opacity: 0.85;">${st.green_cleared}/${st.total}</span>
+      </button>
+    `;
+  }).join("");
+}
+
+function onDbm9FilterChange() {
+  currentDbm9Lamp = document.getElementById("dbm9-lamp-select").value;
+  currentDbm9Avail = document.getElementById("dbm9-avail-select")?.value || "AC_PLAYABLE";
+  currentDbm9Version = document.getElementById("dbm9-version-select")?.value || "";
+  currentDbm9Sort = document.getElementById("dbm9-sort-select")?.value || "level_title";
+  renderDbm9Tiers();
+}
+
+function onDbm9SearchInput() {
+  const input = document.getElementById("dbm9-search-input");
+  currentDbm9Search = input.value.trim().toLowerCase();
+  document.getElementById("dbm9-clear-search").style.display = currentDbm9Search ? "block" : "none";
+  renderDbm9Tiers();
+}
+
+function clearDbm9Search() {
+  document.getElementById("dbm9-search-input").value = "";
+  currentDbm9Search = "";
+  document.getElementById("dbm9-clear-search").style.display = "none";
+  renderDbm9Tiers();
+}
+
+function jumpToDbm9Tier(tierName) {
+  dbm9TierCollapsed[tierName] = false;
+  renderDbm9Tiers();
+
+  setTimeout(() => {
+    const el = document.getElementById(`dbm9-tier-sec-${tierName}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.style.borderColor = "var(--accent-gold)";
+      el.style.boxShadow = "0 0 15px rgba(255, 215, 0, 0.4)";
+      setTimeout(() => {
+        el.style.borderColor = "";
+        el.style.boxShadow = "";
+      }, 1500);
+    }
+  }, 50);
+}
+
+function toggleDbm9Tier(tierName) {
+  dbm9TierCollapsed[tierName] = !dbm9TierCollapsed[tierName];
+  const sec = document.getElementById(`dbm9-tier-sec-${tierName}`);
+  if (sec) {
+    if (dbm9TierCollapsed[tierName]) {
+      sec.classList.add("collapsed");
+    } else {
+      sec.classList.remove("collapsed");
+    }
+  }
+}
+
+function toggleAllDbm9Tiers(expand) {
+  (currentDbm9Data?.tiers || []).forEach(t => {
+    dbm9TierCollapsed[t.tier] = !expand;
+  });
+  renderDbm9Tiers();
+}
+
+function loadMoreUnassignedDbm9() {
+  unassignedDbm9Limit += 100;
+  renderDbm9Tiers();
+}
+
+function renderDbm9Tiers() {
+  const container = document.getElementById("dbm9-tiers-container");
+  if (!currentDbm9Data || !currentDbm9Data.tiers) return;
+
+  const tiers = currentDbm9Data.tiers;
+  const dyn = computeDynamicStats(tiers, currentDbm9Avail, currentDbm9Version, "", false);
+  renderDbm9Overview(dyn.summary);
+  renderDbm9TierNav(tiers, dyn.tierStats);
+
+  let visibleTiersHtml = [];
+
+  for (const t of tiers) {
+    const filteredCharts = sortTierCharts(t.charts.filter(ch => {
+      if (!matchChartAvail(ch, currentDbm9Avail)) return false;
+      if (currentDbm9Version && String(ch.version) !== String(currentDbm9Version)) return false;
+      if (!matchChartSearchText(ch, currentDbm9Search)) return false;
+      if (currentDbm9Lamp) {
+        const l = currentDbm9Lamp;
+        if (l === "green_cleared" && ch.rank < 3) return false;
+        if (l === "cleared" && ch.rank < 2) return false;
+        if (l === "not_cleared" && ch.rank >= 2) return false;
+        if (l === "noplay" && ch.lamp !== "NO_PLAY") return false;
+        if (l === "failed" && ch.lamp !== "FAILED") return false;
+        if (l === "assist" && ch.lamp !== "A-CLEAR") return false;
+        if (l === "easy" && ch.lamp !== "E-CLEAR") return false;
+        if (l === "clear" && ch.lamp !== "CLEAR") return false;
+        if (l === "hard" && ch.lamp !== "H-CLEAR" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
+        if (l === "exh" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
+        if (l === "fc" && ch.lamp !== "FC") return false;
+      }
+      return true;
+    }), currentDbm9Sort);
+
+    const st = dyn.tierStats[t.tier] || t;
+
+    if (filteredCharts.length === 0) {
+      continue;
+    }
+
+    const chBadgeClass = t.tier === "未划分" ? "unassigned" : "adv";
+    const isCollapsed = dbm9TierCollapsed[t.tier] ?? (t.tier === "未划分");
+    const collapsedClass = isCollapsed ? " collapsed" : "";
+
+    let displayCharts = filteredCharts;
+    let hasMoreUnassigned = false;
+    if (t.tier === "未划分" && filteredCharts.length > unassignedDbm9Limit) {
+      displayCharts = filteredCharts.slice(0, unassignedDbm9Limit);
+      hasMoreUnassigned = true;
+    }
+
+    const chartsHtml = displayCharts.map(ch => renderDbmChartCard(ch, t, "dbm9")).join("");
+
+    visibleTiersHtml.push(`
+      <div class="dbr-tier-section${collapsedClass}" id="dbm9-tier-sec-${t.tier}">
+        <div class="dbr-tier-header" onclick="toggleDbm9Tier('${t.tier}')">
+          <div class="tier-badge ${chBadgeClass}">☆9 DBM ${t.tier}</div>
+          <div class="tier-meta">
+            <span class="tier-chapter-tag">${t.table_name}</span>
+            <span class="tier-counts">
+              通关: <b>${st.green_cleared}</b> / ${st.total} (${st.green_clear_rate}%)
+              ${filteredCharts.length !== st.total ? `<span style="color: var(--accent-gold); font-size: 0.75rem; margin-left: 0.4rem;">(匹配 ${filteredCharts.length})</span>` : ""}
+            </span>
+          </div>
+
+          <div class="tier-progress-bar">
+            <div class="tier-progress-fill" style="width: ${st.green_clear_rate}%; background: linear-gradient(90deg, #ff9100, #ffd700);"></div>
+          </div>
+
+          <button type="button" class="tier-bingo-btn dbm" onclick="event.stopPropagation(); openBingoModal('DBM9', '${escapeHtml(t.tier)}')" title="从 ☆9 DBM ${escapeHtml(t.tier)} 随机抽歌创建 Bingo">
+            🎲 Bingo
+          </button>
+
+          <div class="tier-collapse-arrow">▼</div>
+        </div>
+
+        <div class="dbr-charts-grid">
+          ${chartsHtml}
+          ${hasMoreUnassigned ? `
+            <div style="grid-column: 1 / -1; text-align: center; padding: 1rem;">
+              <button class="btn-secondary" onclick="loadMoreUnassignedDbm9()">
+                ⬇️ 加载更多「未划分」☆9 曲目 (当前已显示 ${displayCharts.length} / ${filteredCharts.length} 首)
+              </button>
+            </div>
+          ` : ""}
+        </div>
+      </div>
+    `);
+  }
+
+  if (visibleTiersHtml.length === 0) {
+    container.innerHTML = `
+      <div style="text-align: center; padding: 3rem; color: var(--text-muted); background: var(--bg-card); border-radius: 8px;">
+        🔍 没有找到符合当前筛选条件的 ☆9 DBM 曲目。
+      </div>
+    `;
+  } else {
+    container.innerHTML = visibleTiersHtml.join("");
+  }
+}
+
+// ------------------- DBM ☆10 TABLE -------------------
+
+async function loadDbm10Table() {
+  ensureVersionSelectPopulated("dbm10-version-select");
+  const container = document.getElementById("dbm10-tiers-container");
+  if (!currentDbm10Data) {
+    container.innerHTML = `
+      <div style="text-align: center; padding: 3rem; color: var(--text-secondary);">
+        <div class="spinner"></div>
+        <div style="margin-top: 1rem;">正在加载 ☆10 DBM 难易度表数据...</div>
+      </div>
+    `;
+  }
+
+  try {
+    const uid = getCurrentUserId();
+    const res = await fetch("/api/dbm-table?table_name=" + encodeURIComponent("☆10 DBM 难易度表") + "&user_id=" + uid);
+    const data = await res.json();
+    currentDbm10Data = data;
+    renderDbm10Tiers();
+  } catch (err) {
+    console.error("Failed to load DBM10 table:", err);
+    container.innerHTML = `
+      <div style="text-align: center; padding: 2rem; color: #ff5252;">
+        加载 ☆10 DBM 难易度表失败，请检查网络或后端状态。
+      </div>
+    `;
+  }
+}
+
+function renderDbm10Overview(summary) {
+  if (!summary) return;
+  document.getElementById("dbm10-stat-total").innerText = summary.total_charts.toLocaleString();
+
+  renderLampStackedBar("dbm10-lamp-bar", summary.lamp_breakdown || {});
+}
+
+function renderDbm10TierNav(tiers, tierStats = {}) {
+  const navContainer = document.getElementById("dbm10-tier-nav");
+  if (!navContainer || !tiers) return;
+
+  navContainer.innerHTML = tiers.map(t => {
+    const chClass = t.tier === "未划分" ? "unassigned" : "kaiden";
+    const st = tierStats[t.tier] || t;
+    const isAllClear = st.total > 0 && st.green_cleared === st.total;
+    const extraClass = isAllClear ? " all-cleared" : "";
+
+    return `
+      <button class="tier-nav-pill ${chClass}${extraClass}" onclick="jumpToDbm10Tier('${t.tier}')" title="☆10 DBM ${t.tier}: 已绿灯通关 ${st.green_cleared}/${st.total}">
+        <span>${t.tier}</span>
+        <span style="font-size: 0.7rem; opacity: 0.85;">${st.green_cleared}/${st.total}</span>
+      </button>
+    `;
+  }).join("");
+}
+
+function onDbm10FilterChange() {
+  currentDbm10Lamp = document.getElementById("dbm10-lamp-select").value;
+  currentDbm10Avail = document.getElementById("dbm10-avail-select")?.value || "AC_PLAYABLE";
+  currentDbm10Version = document.getElementById("dbm10-version-select")?.value || "";
+  currentDbm10Sort = document.getElementById("dbm10-sort-select")?.value || "level_title";
+  renderDbm10Tiers();
+}
+
+function onDbm10SearchInput() {
+  const input = document.getElementById("dbm10-search-input");
+  currentDbm10Search = input.value.trim().toLowerCase();
+  document.getElementById("dbm10-clear-search").style.display = currentDbm10Search ? "block" : "none";
+  renderDbm10Tiers();
+}
+
+function clearDbm10Search() {
+  document.getElementById("dbm10-search-input").value = "";
+  currentDbm10Search = "";
+  document.getElementById("dbm10-clear-search").style.display = "none";
+  renderDbm10Tiers();
+}
+
+function jumpToDbm10Tier(tierName) {
+  dbm10TierCollapsed[tierName] = false;
+  renderDbm10Tiers();
+
+  setTimeout(() => {
+    const el = document.getElementById(`dbm10-tier-sec-${tierName}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.style.borderColor = "var(--accent-gold)";
+      el.style.boxShadow = "0 0 15px rgba(255, 215, 0, 0.4)";
+      setTimeout(() => {
+        el.style.borderColor = "";
+        el.style.boxShadow = "";
+      }, 1500);
+    }
+  }, 50);
+}
+
+function toggleDbm10Tier(tierName) {
+  dbm10TierCollapsed[tierName] = !dbm10TierCollapsed[tierName];
+  const sec = document.getElementById(`dbm10-tier-sec-${tierName}`);
+  if (sec) {
+    if (dbm10TierCollapsed[tierName]) {
+      sec.classList.add("collapsed");
+    } else {
+      sec.classList.remove("collapsed");
+    }
+  }
+}
+
+function toggleAllDbm10Tiers(expand) {
+  (currentDbm10Data?.tiers || []).forEach(t => {
+    dbm10TierCollapsed[t.tier] = !expand;
+  });
+  renderDbm10Tiers();
+}
+
+function loadMoreUnassignedDbm10() {
+  unassignedDbm10Limit += 100;
+  renderDbm10Tiers();
+}
+
+function renderDbm10Tiers() {
+  const container = document.getElementById("dbm10-tiers-container");
+  if (!currentDbm10Data || !currentDbm10Data.tiers) return;
+
+  const tiers = currentDbm10Data.tiers;
+  const dyn = computeDynamicStats(tiers, currentDbm10Avail, currentDbm10Version, "", false);
+  renderDbm10Overview(dyn.summary);
+  renderDbm10TierNav(tiers, dyn.tierStats);
+
+  let visibleTiersHtml = [];
+
+  for (const t of tiers) {
+    const filteredCharts = sortTierCharts(t.charts.filter(ch => {
+      if (!matchChartAvail(ch, currentDbm10Avail)) return false;
+      if (currentDbm10Version && String(ch.version) !== String(currentDbm10Version)) return false;
+      if (!matchChartSearchText(ch, currentDbm10Search)) return false;
+      if (currentDbm10Lamp) {
+        const l = currentDbm10Lamp;
+        if (l === "green_cleared" && ch.rank < 3) return false;
+        if (l === "cleared" && ch.rank < 2) return false;
+        if (l === "not_cleared" && ch.rank >= 2) return false;
+        if (l === "noplay" && ch.lamp !== "NO_PLAY") return false;
+        if (l === "failed" && ch.lamp !== "FAILED") return false;
+        if (l === "assist" && ch.lamp !== "A-CLEAR") return false;
+        if (l === "easy" && ch.lamp !== "E-CLEAR") return false;
+        if (l === "clear" && ch.lamp !== "CLEAR") return false;
+        if (l === "hard" && ch.lamp !== "H-CLEAR" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
+        if (l === "exh" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
+        if (l === "fc" && ch.lamp !== "FC") return false;
+      }
+      return true;
+    }), currentDbm10Sort);
+
+    const st = dyn.tierStats[t.tier] || t;
+
+    if (filteredCharts.length === 0) {
+      continue;
+    }
+
+    const chBadgeClass = t.tier === "未划分" ? "unassigned" : "kaiden";
+    const isCollapsed = dbm10TierCollapsed[t.tier] ?? (t.tier === "未划分");
+    const collapsedClass = isCollapsed ? " collapsed" : "";
+
+    let displayCharts = filteredCharts;
+    let hasMoreUnassigned = false;
+    if (t.tier === "未划分" && filteredCharts.length > unassignedDbm10Limit) {
+      displayCharts = filteredCharts.slice(0, unassignedDbm10Limit);
+      hasMoreUnassigned = true;
+    }
+
+    const chartsHtml = displayCharts.map(ch => renderDbmChartCard(ch, t, "dbm10")).join("");
+
+    visibleTiersHtml.push(`
+      <div class="dbr-tier-section${collapsedClass}" id="dbm10-tier-sec-${t.tier}">
+        <div class="dbr-tier-header" onclick="toggleDbm10Tier('${t.tier}')">
+          <div class="tier-badge ${chBadgeClass}">☆10 DBM ${t.tier}</div>
+          <div class="tier-meta">
+            <span class="tier-chapter-tag">${t.table_name}</span>
+            <span class="tier-counts">
+              通关: <b>${st.green_cleared}</b> / ${st.total} (${st.green_clear_rate}%)
+              ${filteredCharts.length !== st.total ? `<span style="color: var(--accent-gold); font-size: 0.75rem; margin-left: 0.4rem;">(匹配 ${filteredCharts.length})</span>` : ""}
+            </span>
+          </div>
+
+          <div class="tier-progress-bar">
+            <div class="tier-progress-fill" style="width: ${st.green_clear_rate}%; background: linear-gradient(90deg, #ff9100, #ffd700);"></div>
+          </div>
+
+          <button type="button" class="tier-bingo-btn dbm" onclick="event.stopPropagation(); openBingoModal('DBM10', '${escapeHtml(t.tier)}')" title="从 ☆10 DBM ${escapeHtml(t.tier)} 随机抽歌创建 Bingo">
+            🎲 Bingo
+          </button>
+
+          <div class="tier-collapse-arrow">▼</div>
+        </div>
+
+        <div class="dbr-charts-grid">
+          ${chartsHtml}
+          ${hasMoreUnassigned ? `
+            <div style="grid-column: 1 / -1; text-align: center; padding: 1rem;">
+              <button class="btn-secondary" onclick="loadMoreUnassignedDbm10()">
+                ⬇️ 加载更多「未划分」☆10 曲目 (当前已显示 ${displayCharts.length} / ${filteredCharts.length} 首)
+              </button>
+            </div>
+          ` : ""}
+        </div>
+      </div>
+    `);
+  }
+
+  if (visibleTiersHtml.length === 0) {
+    container.innerHTML = `
+      <div style="text-align: center; padding: 3rem; color: var(--text-muted); background: var(--bg-card); border-radius: 8px;">
+        🔍 没有找到符合当前筛选条件的 ☆10 DBM 曲目。
+      </div>
+    `;
+  } else {
+    container.innerHTML = visibleTiersHtml.join("");
+  }
+}
+
+// ------------------- DBM SHARED HELPERS -------------------
+
+function renderDbmChartCard(ch, tier, prefix) {
+  const lampClass = getLampCardClass(ch.lamp);
+  const diffChar = ch.difficulty.slice(0, 1);
+  const diffBadgeClass = `card-diff-${diffChar}`;
+
+  const verLabel = formatSongVersion(ch.version, ch.version_name);
+  let bottomLeftText = `<span>${escapeHtml(verLabel)}</span>`;
+  const isStreaming = ch.is_streaming || ch.source === "streaming" || (typeof ch.image_path === "string" && ch.image_path.startsWith("stream:"));
+  if (isStreaming && ch.score && ch.score > 0) {
+    bottomLeftText = `<span>${escapeHtml(verLabel)} · <b class="card-score-val" title="🎥 直播流识别成绩" style="color: #00e5ff;">🎥 ${ch.score}</b>${ch.dj_level ? ` (${ch.dj_level})` : ""}</span>`;
+  } else if (ch.has_image && ch.score && ch.score > 0) {
+    const sourceIcon = typeof ch.image_path === "string" && ch.image_path.startsWith("local://") ? "📱" : "📷";
+    const sourceTitle = sourceIcon === "📱" ? "设备本地识别成绩" : "照片实录成绩";
+    bottomLeftText = `<span>${escapeHtml(verLabel)} · <b class="card-score-val" title="${sourceTitle}">${sourceIcon} ${ch.score}</b>${ch.dj_level ? ` (${ch.dj_level})` : ""}</span>`;
+  } else if ((ch.is_manual || (ch.lamp && ch.lamp !== "NO_PLAY")) && !ch.score) {
+    bottomLeftText = `<span>${escapeHtml(verLabel)} · <span class="card-manual-tag" title="⚡ 手动点灯 (未拍照存分)">⚡点灯</span></span>`;
+  }
+
+  const safeTitle = escapeHtml(ch.song_title);
+  const safeBase = escapeHtml(ch.base_title || ch.song_title);
+  const safeSub = escapeHtml(ch.subtitle || "");
+
+  let tagBadgeHtml = "";
+  if (ch.availability === "INF") {
+    tagBadgeHtml = `<span class="card-tag-inf" title="INFINITAS 收录曲 (现行街机未收录)">INF</span>`;
+  } else if (ch.availability === "DEL") {
+    tagBadgeHtml = `<span class="card-tag-del" title="街机 / INF 均未收录 (CS独占或版权削除)">DEL</span>`;
+  }
+
+  let titleHtml = `<div class="card-title-text" title="${safeTitle}">${safeTitle}</div>`;
+  if (ch.subtitle) {
+    titleHtml = `
+      <div class="card-title-text" title="${safeTitle}">
+        <span class="card-title-main">${safeBase}</span>
+        <span class="card-title-sub">${safeSub}</span>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="dbr-chart-card ${lampClass}" id="${prefix}-card-${ch.song_key}-${ch.difficulty}" onclick="openDbmModalByKey('${ch.song_key}', '${ch.difficulty}', ${ch.level})">
+      <div class="card-top-row">
+        <div class="card-badges-left">
+          <span class="card-diff-badge ${diffBadgeClass}">${diffChar}</span>
+          <span class="card-lvl-badge">☆${ch.level}</span>
+          ${tagBadgeHtml}
+        </div>
+        <span class="card-lamp-badge ${getLampPillClass(ch.lamp)}">${formatLampShort(ch.lamp)}</span>
+      </div>
+
+      ${titleHtml}
+
+      <div class="card-bottom-row">
+        ${bottomLeftText}
+        <div class="card-bottom-right">
+          ${ch.dbr_tier ? `<span class="card-sub-tier-label" title="DBR 难易度表档位">${escapeHtml(ch.dbr_tier)}</span>` : ""}
+          <span class="card-main-tier-label">${tier.tier}</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function openDbmModalByKey(songKey, difficulty, level) {
+  const data = (level === 10) ? currentDbm10Data : currentDbm9Data;
+  if (!data || !data.tiers) return;
+  for (const t of data.tiers) {
+    for (const ch of t.charts) {
+      if (ch.song_key === songKey && ch.difficulty === difficulty) {
+        openDbmModal(ch, t);
+        return;
+      }
+    }
+  }
+}
+
+function openDbmModal(chart, tier) {
+  pendingModalRecognition = null;
+  selectedModalChart = { ...chart, tier: tier.tier, chapter: tier.table_name, context: "DBM" };
+
+  const verStr = formatSongVersion(chart.version, chart.version_name);
+  const dbrSuffix = chart.dbr_tier ? ` (DBR: ${chart.dbr_tier})` : "";
+  document.getElementById("modal-tier-badge").innerText = `DBM (右M) · ${tier.table_name} · ${tier.tier}${dbrSuffix}`;
+  document.getElementById("modal-song-title").innerText = chart.song_title;
+  document.getElementById("modal-song-meta").innerText = `${verStr} · ${chart.raw_title} · ID: #${chart.id}`;
+  document.getElementById("modal-diff-level").innerText = `${chart.difficulty} ☆${chart.level}`;
+  document.getElementById("modal-notes-count").innerText = `${chart.notes * 2} notes`;
+
+  const statusEl = document.getElementById("modal-scan-status");
+  if (statusEl) {
+    statusEl.style.display = "none";
+    statusEl.innerHTML = "";
+  }
+
+  updateModalScoreDisplay(chart);
+  updateModalToggleButtons("DBM");
+  document.getElementById("dbr-modal").style.display = "flex";
+
+  // Load Tier Voting & Comment Section
+  loadChartVotesAndRender("modal-tier-vote-container", chart.song_key, chart.difficulty, "DBM");
+}
+
+// ==============================================================
+// TIER VOTING & COMMENTS SYSTEM CLIENT LOGIC
+// ==============================================================
+
+let chartVotesCache = {};
+
+async function loadChartVotesAndRender(containerId, songKey, difficulty, tableType, autoExpandProposal = false) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+
+  container.style.display = "block";
+  container.innerHTML = `
+    <div style="text-align: center; color: var(--text-muted); font-size: 0.85rem; padding: 0.8rem;">
+      <span class="spinner" style="display: inline-block; width: 14px; height: 14px; vertical-align: middle; margin-right: 6px;"></span>
+      正在加载...
+    </div>
+  `;
+
+  try {
+    const uid = getCurrentUserId();
+    const res = await fetch(`/api/chart-votes?song_key=${encodeURIComponent(songKey)}&difficulty=${encodeURIComponent(difficulty)}&table_type=${encodeURIComponent(tableType)}&user_id=${uid}`);
+    const data = await res.json();
+    chartVotesCache[containerId] = data;
+    renderChartVotesSection(containerId, data, autoExpandProposal);
+  } catch (err) {
+    console.error("Failed to load chart votes:", err);
+    container.innerHTML = `
+      <div style="color: var(--text-muted); font-size: 0.8rem; text-align: center; padding: 0.6rem;">
+        暂无法加载数据
+      </div>
+    `;
+  }
+}
+
+function renderChartVotesSection(containerId, data, forceExpand = false) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+
+  const isUnassigned = data.is_unassigned;
+  const currentTier = data.current_tier;
+  const allowedTiers = data.allowed_tiers || [];
+  const votes = data.votes || [];
+  const myVote = data.my_vote;
+  const tableType = data.table_type;
+  const isDbr = tableType === "DBR";
+  const isCnChecked = myVote ? Boolean(myVote.is_cn) : Boolean(data.is_cn_isolated);
+
+  // CN Checkbox for DBR
+  let cnCheckboxHtml = "";
+  if (isDbr) {
+    cnCheckboxHtml = `
+      <label class="tier-vote-cn-check" title="勾选标记该谱面是否含 Charge Note (CN/HCN) 要素">
+        <input type="checkbox" id="${containerId}-cn-checkbox" ${isCnChecked ? "checked" : ""}>
+        <span>CN</span>
+      </label>
+    `;
+  }
+
+  // Header Row: title on left, subtle "提案" button on right (if assigned)
+  let headerRightHtml = "";
+  if (!isUnassigned) {
+    headerRightHtml = `
+      <button class="tier-propose-btn ${myVote ? 'active' : ''}" id="${containerId}-propose-btn" onclick="toggleProposalPanel('${containerId}')" title="难度提案 (限当前档位 ±2 阶)">
+        <span>提案 (+2/-2)</span>
+      </button>
+    `;
+  }
+
+  // Voting / Proposal Panel
+  const panelVisible = isUnassigned || forceExpand || Boolean(myVote);
+  const panelClass = isUnassigned ? "tier-vote-panel unassigned-panel" : "tier-vote-panel";
+
+  let panelPrompt = "";
+  if (isUnassigned) {
+    panelPrompt = `
+      <div style="font-size: 0.85rem; font-weight: 700; color: #ffb300; margin-bottom: 0.3rem;">
+        🎯 未划分谱面 · 体感定级
+      </div>
+    `;
+  } else {
+    panelPrompt = `
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.3rem;">
+        <span style="font-size: 0.82rem; font-weight: 700; color: var(--accent-cyan);">
+          💡 难度提案 (原评: <b>${escapeHtml(currentTier)}</b>)
+        </span>
+        <span style="font-size: 0.72rem; color: var(--text-muted);">
+          限 ±2 阶
+        </span>
+      </div>
+    `;
+  }
+
+  // Pills list
+  const selectedTierVal = myVote ? myVote.voted_tier : (isUnassigned ? (allowedTiers[0]?.tier || "") : currentTier);
+  let pillsHtml = allowedTiers.map(t => {
+    let offsetClass = "offset-0";
+    if (t.offset === 2) offsetClass = "offset-p2";
+    else if (t.offset === 1) offsetClass = "offset-p1";
+    else if (t.offset === -1) offsetClass = "offset-m1";
+    else if (t.offset === -2) offsetClass = "offset-m2";
+
+    const isSel = (t.tier === selectedTierVal) ? "selected" : "";
+    return `
+      <button type="button" class="tier-vote-pill ${offsetClass} ${isSel}" data-tier="${escapeHtml(t.tier)}" onclick="selectVoteTierPill('${containerId}', '${escapeHtml(t.tier)}')">
+        ${escapeHtml(t.label || t.tier)}
+      </button>
+    `;
+  }).join("");
+
+  const voteCommentVal = myVote ? (myVote.comment || "") : "";
+  const submitBtnText = myVote ? "保存修改" : "提交";
+
+  const panelHtml = `
+    <div id="${containerId}-panel" class="${panelClass}" style="${panelVisible ? '' : 'display: none;'}">
+      ${panelPrompt}
+      <div class="tier-vote-pills-row" id="${containerId}-pills-row">
+        ${pillsHtml}
+      </div>
+      <input type="hidden" id="${containerId}-selected-tier" value="${escapeHtml(selectedTierVal)}">
+      <div class="tier-vote-input-row">
+        ${cnCheckboxHtml}
+        <input type="text" id="${containerId}-comment-input" class="tier-vote-comment-input" placeholder="Comment (optional)" value="${escapeHtml(voteCommentVal)}" maxlength="120">
+        <button type="button" class="btn-vote-submit" onclick="submitChartVoteAction('${containerId}', '${escapeHtml(data.song_key)}', '${escapeHtml(data.difficulty)}', '${escapeHtml(tableType)}')">
+          ${submitBtnText}
+        </button>
+      </div>
+    </div>
+  `;
+
+  // History Banner from past tier change logs
+  let historyBannerHtml = "";
+  if (data.history && data.history.length > 0) {
+    const latestH = data.history[0];
+    const commentsCount = latestH.comments ? latestH.comments.length : 0;
+    const isCnIsolated = latestH.is_cn;
+    const cnBadge = isCnIsolated ? `<span class="card-tag-cn" style="font-size: 0.62rem; margin-left: 0.2rem;">CN</span>` : "";
+    historyBannerHtml = `
+      <div class="changelog-song-history-banner">
+        <span>📜 历史定级: <b>${escapeHtml(latestH.old_tier)}</b> ➔ <b>${escapeHtml(latestH.new_tier)}</b>${cnBadge} <span style="color: var(--text-muted); font-size: 0.72rem;">(${escapeHtml(latestH.changed_at)})</span></span>
+        <a href="javascript:void(0)" onclick="openSongChangeLogModal('${escapeHtml(data.song_key)}', '${escapeHtml(data.difficulty)}', '${escapeHtml(data.table_type)}')">查看变更讨论 (${commentsCount})</a>
+      </div>
+    `;
+  }
+
+  // Comments / Votes List
+  let commentsListHtml = "";
+  if (votes.length === 0) {
+    commentsListHtml = `
+      <div class="comment-empty-tip">
+        💬 当前评级暂无新留言 / 提案
+      </div>
+    `;
+  } else {
+    commentsListHtml = `
+      <div class="comment-list">
+        ${votes.map(v => {
+          let badgeClass = "comment-tier-badge";
+          let offsetTag = "";
+          if (v.tier_offset > 0) {
+            badgeClass += " offset-high";
+            offsetTag = ` (+${v.tier_offset})`;
+          } else if (v.tier_offset < 0) {
+            badgeClass += " offset-low";
+            offsetTag = ` (${v.tier_offset})`;
+          }
+
+          const isMe = v.user_id === getCurrentUserId();
+          const meTag = isMe ? `<span style="font-size: 0.68rem; color: var(--accent-cyan); margin-left: 0.3rem;">(我)</span>` : "";
+          const cnTag = v.is_cn ? `<span class="card-tag-cn" style="font-size: 0.65rem; margin-left: 0.25rem;" title="标记为 CN 谱面">CN</span>` : "";
+          const commentTextHtml = v.comment ? `<div class="comment-text">${escapeHtml(v.comment)}</div>` : "";
+
+          return `
+            <div class="comment-item">
+              <div class="comment-item-top">
+                <div class="comment-author-badge">
+                  <span>👤 ${escapeHtml(v.dj_name)}</span>
+                  ${meTag}
+                  <span class="${badgeClass}">${escapeHtml(v.voted_tier)}${offsetTag}</span>
+                  ${cnTag}
+                </div>
+                <div class="comment-time">${escapeHtml(v.created_at || "")}</div>
+              </div>
+              ${commentTextHtml}
+            </div>
+          `;
+        }).join("")}
+      </div>
+    `;
+  }
+
+  const cnVotesCount = votes.filter(v => v.is_cn).length;
+  let cnHeaderBadge = "";
+  if (isDbr && cnVotesCount > 0) {
+    cnHeaderBadge = `<span class="card-tag-cn" style="font-size: 0.65rem; margin-left: 0.35rem;" title="已有 ${cnVotesCount} 人标记为 CN">CN ${cnVotesCount}</span>`;
+  }
+
+  container.innerHTML = `
+    ${historyBannerHtml}
+    <div class="tier-vote-header-row">
+      <div class="tier-vote-title">
+        <span>💬 难度体感</span>
+        <span style="font-size: 0.75rem; color: var(--text-muted); font-weight: normal;">(${votes.length})</span>
+        ${cnHeaderBadge}
+      </div>
+      ${headerRightHtml}
+    </div>
+    ${panelHtml}
+    <div class="comment-section-box">
+      ${commentsListHtml}
+    </div>
+  `;
+}
+
+function toggleProposalPanel(containerId) {
+  const panel = document.getElementById(`${containerId}-panel`);
+  const btn = document.getElementById(`${containerId}-propose-btn`);
+  if (!panel) return;
+  if (panel.style.display === "none") {
+    panel.style.display = "block";
+    if (btn) btn.classList.add("active");
+  } else {
+    panel.style.display = "none";
+    if (btn) btn.classList.remove("active");
+  }
+}
+
+function selectVoteTierPill(containerId, tier) {
+  const input = document.getElementById(`${containerId}-selected-tier`);
+  if (input) input.value = tier;
+  const row = document.getElementById(`${containerId}-pills-row`);
+  if (!row) return;
+  row.querySelectorAll(".tier-vote-pill").forEach(p => {
+    if (p.getAttribute("data-tier") === tier) {
+      p.classList.add("selected");
+    } else {
+      p.classList.remove("selected");
+    }
+  });
+}
+
+async function submitChartVoteAction(containerId, songKey, difficulty, tableType) {
+  const tierInput = document.getElementById(`${containerId}-selected-tier`);
+  const commentInput = document.getElementById(`${containerId}-comment-input`);
+  const cnCheckbox = document.getElementById(`${containerId}-cn-checkbox`);
+  const votedTier = tierInput ? tierInput.value.trim() : "";
+  const comment = commentInput ? commentInput.value.trim() : "";
+  const isCn = cnCheckbox ? cnCheckbox.checked : false;
+
+  if (!votedTier) {
+    alert("请选择您认为的体感难度档位！");
+    return;
+  }
+
+  try {
+    const res = await fetch("/api/chart-votes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        song_key: songKey,
+        difficulty: difficulty,
+        table_type: tableType,
+        voted_tier: votedTier,
+        is_cn: isCn,
+        comment: comment,
+        user_id: getCurrentUserId()
+      })
+    });
+    const result = await res.json();
+    if (result.success) {
+      await loadChartVotesAndRender(containerId, songKey, difficulty, tableType, false);
+    } else {
+      alert("提交失败: " + (result.detail || "未知错误"));
+    }
+  } catch (err) {
+    console.error("Submit vote error:", err);
+    alert("网络错误，提交投票失败");
+  }
+}
+
+// ==============================================================
+// TIER CHANGE LOG MODAL & CLIENT LOGIC
+// ==============================================================
+
+let currentChangeLogTableType = 'DBR';
+let currentChangeLogLevel = null;
+let allChangeLogsCache = [];
+
+async function openChangeLogModal(tableType = 'DBR', level = null, filterSongTitle = '') {
+  currentChangeLogTableType = tableType;
+  currentChangeLogLevel = level;
+  const modal = document.getElementById('changelog-modal');
+  if (!modal) return;
+
+  modal.style.display = 'flex';
+  const badge = document.getElementById('changelog-table-badge');
+  if (badge) {
+    if (tableType === 'DBR') {
+      badge.textContent = 'BATTLE DBR 难易度表';
+      badge.className = 'changelog-badge-tag';
+    } else {
+      const lvlStr = level ? `☆${level} ` : '';
+      badge.textContent = `BATTLE ${lvlStr}DBM 难易度表`;
+      badge.className = 'changelog-badge-tag dbm';
+    }
+  }
+
+  const searchInput = document.getElementById('changelog-search-input');
+  if (searchInput) {
+    searchInput.value = filterSongTitle || '';
+  }
+  const clearBtn = document.getElementById('changelog-clear-search');
+  if (clearBtn) {
+    clearBtn.style.display = filterSongTitle ? 'inline-block' : 'none';
+  }
+
+  await loadAndRenderChangeLog(tableType, level, filterSongTitle);
+}
+
+function closeChangeLogModal(e) {
+  if (e && e.target && e.target.id !== 'changelog-modal' && !e.target.classList.contains('modal-close-btn')) {
+    return;
+  }
+  const modal = document.getElementById('changelog-modal');
+  if (modal) modal.style.display = 'none';
+}
+
+async function loadAndRenderChangeLog(tableType, level, searchFilter = '') {
+  const container = document.getElementById('changelog-list-container');
+  const metaSummary = document.getElementById('changelog-meta-summary');
+  if (!container) return;
+
+  container.innerHTML = `
+    <div style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
+      <span class="spinner" style="display: inline-block; width: 16px; height: 16px; vertical-align: middle; margin-right: 6px;"></span>
+      正在加载定级变更记录...
+    </div>
+  `;
+
+  try {
+    let url = `/api/tier-change-logs?table_type=${encodeURIComponent(tableType)}`;
+    if (level) url += `&level=${encodeURIComponent(level)}`;
+    const res = await fetch(url);
+    const data = await res.json();
+    allChangeLogsCache = data.logs || [];
+    if (metaSummary) {
+      metaSummary.textContent = `共计 ${allChangeLogsCache.length} 条定级变更记录`;
+    }
+    renderFilteredChangeLogs(searchFilter);
+  } catch (err) {
+    console.error("Failed to load change logs:", err);
+    container.innerHTML = `
+      <div style="text-align: center; padding: 2rem; color: #ff5555;">
+        加载定级变更记录失败，请稍后重试
+      </div>
+    `;
+  }
+}
+
+function renderFilteredChangeLogs(searchFilter = '') {
+  const container = document.getElementById('changelog-list-container');
+  if (!container) return;
+
+  const term = (searchFilter || '').trim().toLowerCase();
+  let items = allChangeLogsCache;
+  if (term) {
+    items = items.filter(it =>
+      (it.song_title && it.song_title.toLowerCase().includes(term)) ||
+      (it.old_tier && it.old_tier.toLowerCase().includes(term)) ||
+      (it.new_tier && it.new_tier.toLowerCase().includes(term)) ||
+      (it.difficulty && it.difficulty.toLowerCase().includes(term))
+    );
+  }
+
+  if (items.length === 0) {
+    container.innerHTML = `
+      <div style="text-align: center; padding: 2.5rem; color: var(--text-muted); font-size: 0.9rem;">
+        🔍 没有找到匹配的定级变更记录
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = items.map(it => {
+    const isDbm = it.table_type === 'DBM';
+    const diffClass = (it.difficulty || 'another').toLowerCase();
+    const comments = it.comments || [];
+    const commentsCount = comments.length;
+    const cnTag = it.is_cn ? `<span class="card-tag-cn" style="font-size: 0.65rem;" title="包含 Charge Note 要素">CN</span>` : "";
+
+    let commentsContentHtml = "";
+    if (commentsCount === 0) {
+      commentsContentHtml = `
+        <div class="changelog-comment-empty">
+          💬 此更动未附带外部投票留言
+        </div>
+      `;
+    } else {
+      commentsContentHtml = comments.map(c => {
+        const cText = (c.comment || '').trim();
+        const cCnTag = c.is_cn ? `<span class="card-tag-cn" style="font-size: 0.62rem;">CN</span>` : "";
+        const quoteHtml = cText ? `<div class="changelog-comment-quote">“${escapeHtml(cText)}”</div>` : `<div class="changelog-comment-empty">（无附加留言，直接提议定级）</div>`;
+        return `
+          <div class="changelog-comment-entry">
+            <div class="changelog-comment-entry-top">
+              <div class="changelog-comment-author">
+                <span>👤 ${escapeHtml(c.dj_name || '玩家')}</span>
+                <span class="comment-tier-badge">${escapeHtml(c.voted_tier || it.new_tier)}</span>
+                ${cCnTag}
+              </div>
+              <div style="font-size: 0.72rem; color: var(--text-muted);">${escapeHtml(c.created_at || '')}</div>
+            </div>
+            ${quoteHtml}
+          </div>
+        `;
+      }).join("");
+    }
+
+    return `
+      <div class="changelog-card" id="changelog-card-${it.id}">
+        <div class="changelog-card-header" onclick="toggleChangeLogItem(${it.id})">
+          <div class="changelog-song-info">
+            <span class="changelog-song-title">${escapeHtml(it.song_title)}</span>
+            <span class="changelog-diff-badge ${diffClass}">${escapeHtml(it.difficulty)}</span>
+            <div class="changelog-transition-wrap">
+              <span class="changelog-tier-pill old">${escapeHtml(it.old_tier)}</span>
+              <span style="color: var(--accent-cyan); font-size: 0.85rem;">➔</span>
+              <span class="changelog-tier-pill new ${isDbm ? 'dbm' : ''}">${escapeHtml(it.new_tier)}</span>
+              ${cnTag}
+            </div>
+          </div>
+          <div class="changelog-meta-right">
+            <span>📅 ${escapeHtml(it.changed_at)}</span>
+            <button class="changelog-comment-count-btn" type="button" title="点击展开/收起更动讨论">
+              <span>💬 ${commentsCount} 条评语</span>
+              <span class="changelog-chevron">▼</span>
+            </button>
+          </div>
+        </div>
+        <div class="changelog-comments-box" id="changelog-comments-${it.id}" style="display: none;">
+          ${commentsContentHtml}
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function toggleChangeLogItem(id) {
+  const card = document.getElementById(`changelog-card-${id}`);
+  const box = document.getElementById(`changelog-comments-${id}`);
+  if (!card || !box) return;
+
+  if (box.style.display === 'none') {
+    box.style.display = 'flex';
+    card.classList.add('expanded');
+  } else {
+    box.style.display = 'none';
+    card.classList.remove('expanded');
+  }
+}
+
+function toggleAllChangeLogItems(expand) {
+  const cards = document.querySelectorAll('.changelog-card');
+  cards.forEach(card => {
+    const box = card.querySelector('.changelog-comments-box');
+    if (box) {
+      box.style.display = expand ? 'flex' : 'none';
+      if (expand) card.classList.add('expanded');
+      else card.classList.remove('expanded');
+    }
+  });
+}
+
+function onFilterChangeLog() {
+  const input = document.getElementById('changelog-search-input');
+  const clearBtn = document.getElementById('changelog-clear-search');
+  const term = input ? input.value : '';
+  if (clearBtn) {
+    clearBtn.style.display = term ? 'inline-block' : 'none';
+  }
+  renderFilteredChangeLogs(term);
+}
+
+function clearChangeLogSearch() {
+  const input = document.getElementById('changelog-search-input');
+  const clearBtn = document.getElementById('changelog-clear-search');
+  if (input) input.value = '';
+  if (clearBtn) clearBtn.style.display = 'none';
+  renderFilteredChangeLogs('');
+}
+
+function openSongChangeLogModal(songKey, difficulty, tableType) {
+  const tType = tableType || 'DBR';
+  const titleEl = document.getElementById('modal-song-title');
+  const songTitle = titleEl ? titleEl.textContent : '';
+  openChangeLogModal(tType, null, songTitle);
+}
+
+
+// =========================================================================
+// VOD / Livestream Scanner Frontend Logic
+// =========================================================================
+let currentVodScanTaskId = null;
+let vodScanPollTimer = null;
+let currentVodResults = [];
+
+function initVodScanner() {
+  const btnStart = document.getElementById("btn-start-vod-scan");
+  if (!btnStart) return;
+
+  btnStart.addEventListener("click", async () => {
+    const url = (document.getElementById("vod-input-url").value || "").trim();
+    const startTime = (document.getElementById("vod-input-start").value || "").trim();
+    const endTime = (document.getElementById("vod-input-end").value || "").trim();
+    const autoSave = document.getElementById("vod-auto-save").checked;
+
+    if (!url || !startTime || !endTime) {
+      alert("请完整填写视频链接、开始时间戳和结束时间戳！");
+      return;
+    }
+
+    btnStart.disabled = true;
+    btnStart.innerHTML = `<span class="spinner" style="width:16px;height:16px;display:inline-block;vertical-align:middle;margin-right:6px;"></span> 扫描中...`;
+
+    const progressCard = document.getElementById("vod-progress-card");
+    const progressMsg = document.getElementById("vod-progress-msg");
+    const progressPercent = document.getElementById("vod-progress-percent");
+    const progressBar = document.getElementById("vod-progress-bar");
+    const listContainer = document.getElementById("vod-results-list");
+
+    progressCard.style.display = "block";
+    progressMsg.innerText = "正在向服务端发起录播解析任务...";
+    progressPercent.innerText = "0%";
+    progressBar.style.width = "0%";
+    listContainer.innerHTML = "";
+
+    try {
+      const userId = getCurrentUserId() || "MAIN";
+      const res = await fetch("/api/video/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: url,
+          start_time: startTime,
+          end_time: endTime,
+          user_id: userId,
+          auto_save: autoSave
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.detail || "启动任务失败");
+      }
+      currentVodScanTaskId = data.task_id;
+      pollVodScanStatus();
+    } catch (e) {
+      alert("启动录播扫描失败: " + e.message);
+      btnStart.disabled = false;
+      btnStart.innerHTML = `<span>🚀</span> 开始解析录播结算画面`;
+      progressCard.style.display = "none";
+    }
+  });
+
+  const btnSaveAll = document.getElementById("btn-save-all-vod");
+  if (btnSaveAll) {
+    btnSaveAll.addEventListener("click", async () => {
+      if (!currentVodResults.length) return;
+      btnSaveAll.disabled = true;
+      btnSaveAll.innerText = "正在批量保存...";
+      try {
+        const userId = getCurrentUserId() || "MAIN";
+        const res = await fetch("/api/video/save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ results: currentVodResults, user_id: userId })
+        });
+        const data = await res.json();
+        alert(`🎉 成功保存 ${data.saved_count} 首成绩至数据库！`);
+        btnSaveAll.innerText = "✅ 全部成绩已存库";
+        loadScores();
+      } catch (e) {
+        alert("保存失败: " + e.message);
+        btnSaveAll.disabled = false;
+        btnSaveAll.innerText = "💾 全部保存至成绩库";
+      }
+    });
+  }
+}
+
+function pollVodScanStatus() {
+  if (vodScanPollTimer) clearTimeout(vodScanPollTimer);
+  if (!currentVodScanTaskId) return;
+
+  vodScanPollTimer = setTimeout(async () => {
+    try {
+      const res = await fetch(`/api/video/status/${currentVodScanTaskId}`);
+      if (!res.ok) throw new Error("获取状态失败");
+      const task = await res.json();
+
+      const progressMsg = document.getElementById("vod-progress-msg");
+      const progressPercent = document.getElementById("vod-progress-percent");
+      const progressBar = document.getElementById("vod-progress-bar");
+      const btnStart = document.getElementById("btn-start-vod-scan");
+
+      if (progressMsg) progressMsg.innerText = task.message || "正在处理...";
+      const pct = task.percent || 0;
+      if (progressPercent) progressPercent.innerText = `${pct}%`;
+      if (progressBar) progressBar.style.width = `${pct}%`;
+
+      if (task.status === "completed") {
+        currentVodResults = task.results || [];
+        renderVodResults(currentVodResults, task.saved_count);
+        btnStart.disabled = false;
+        btnStart.innerHTML = `<span>🚀</span> 开始解析录播结算画面`;
+        if (task.saved_count > 0) {
+          loadScores();
+        }
+      } else if (task.status === "error") {
+        alert("录播扫描发生错误: " + (task.message || "未知错误"));
+        btnStart.disabled = false;
+        btnStart.innerHTML = `<span>🚀</span> 开始解析录播结算画面`;
+      } else {
+        pollVodScanStatus();
+      }
+    } catch (e) {
+      console.warn("Poll vod scan status error:", e);
+      pollVodScanStatus();
+    }
+  }, 1000);
+}
+
+function renderVodResults(results, savedCount) {
+  const container = document.getElementById("vod-results-list");
+  const titleEl = document.getElementById("vod-results-title");
+  const saveAllBtn = document.getElementById("btn-save-all-vod");
+
+  if (!container) return;
+  titleEl.innerText = `已识别结算成绩 (${results.length} 首)` + (savedCount ? ` · 已自动存库 ${savedCount} 首` : "");
+  if (saveAllBtn) {
+    saveAllBtn.style.display = results.length > 0 && !savedCount ? "inline-block" : "none";
+  }
+
+  if (results.length === 0) {
+    container.innerHTML = `<div style="grid-column: 1/-1; text-align: center; color: var(--text-secondary); padding: 2rem;">在指定时间范围内未检测到结算画面</div>`;
+    return;
+  }
+
+  container.innerHTML = results.map((r, idx) => {
+    const lampClass = getLampBadgeClass(r.true_lamp);
+    return `
+      <div class="card" style="border-left: 4px solid var(--accent-gold); padding: 1rem; position: relative;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.5rem;">
+          <div style="font-weight: 800; font-size: 1.05rem; color: #fff; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+            ${idx + 1}. 《${escapeHtml(r.title)}》
+          </div>
+          <span class="badge-lamp ${lampClass}">${escapeHtml(r.true_lamp || "CLEAR")}</span>
+        </div>
+        <div style="font-size: 0.8rem; color: var(--accent-cyan); font-weight: 700; margin-bottom: 0.5rem;">
+          ⏱️ 录播时间戳: ${r.timestamp_str}
+        </div>
+        <div style="display: flex; gap: 0.4rem; flex-wrap: wrap; margin-bottom: 0.7rem;">
+          <span class="badge" style="background: ${r.battle_type === 'DBM' ? '#ffd700' : '#00e5ff'}; color: #000; font-weight: 800; font-size: 0.72rem;">
+            ${escapeHtml(r.battle_type)} (${escapeHtml(r.mirror_desc || r.mirror_type || "")})
+          </span>
+          <span class="badge" style="background: ${r.has_ascr ? '#bb86fc' : '#00e676'}; color: #000; font-weight: 800; font-size: 0.72rem;">
+            ${r.has_ascr ? "A-SCR (免盘)" : "手打盘"}
+          </span>
+          <span class="badge" style="background: rgba(255,255,255,0.1); color: #fff; font-size: 0.72rem;">
+            ${escapeHtml(r.style || "DP")} ${escapeHtml(r.difficulty || "")} ★${r.level || ""}
+          </span>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.4rem; background: rgba(0,0,0,0.3); border-radius: 6px; padding: 0.5rem; text-align: center; margin-bottom: 0.6rem;">
+          <div>
+            <div style="font-size: 0.68rem; color: var(--text-secondary);">EX SCORE</div>
+            <div style="font-size: 1.1rem; font-weight: 800; color: var(--accent-cyan);">${r.ex_score ?? "-"}</div>
+          </div>
+          <div>
+            <div style="font-size: 0.68rem; color: var(--text-secondary);">DJ LEVEL</div>
+            <div style="font-size: 1.1rem; font-weight: 800; color: #ffd700;">${r.dj_level ?? "-"}</div>
+          </div>
+          <div>
+            <div style="font-size: 0.68rem; color: var(--text-secondary);">达成率</div>
+            <div style="font-size: 0.95rem; font-weight: 800; color: #fff;">${r.score_rate ? r.score_rate + "%" : "-"}</div>
+          </div>
+        </div>
+        <div style="font-size: 0.75rem; color: var(--text-secondary); line-height: 1.4;">
+          判定: PG:${r.pgreat ?? "-"} GR:${r.great ?? "-"} GD:${r.good ?? "-"} BD:${r.bad ?? "-"} PR:${r.poor ?? "-"}
+        </div>
+        ${r.lamp_reason ? `<div style="font-size: 0.72rem; color: #aaa; margin-top: 0.3rem;">依据: ${escapeHtml(r.lamp_reason)}</div>` : ""}
+      </div>
+    `;
+  }).join("");
+}
+
+// Ensure initVodScanner is called on load
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initVodScanner);
+} else {
+  initVodScanner();
+}
+
+// ==============================================================
+// BINGO GENERATOR MODAL & EAGATE JAVASCRIPT EXPORTER
+// ==============================================================
+
+let currentBingoTableType = "DBR"; // "DBR", "DBM9", "DBM10"
+let currentBingoTierName = "ЯЯ1";
+let currentBingoSize = 25; // 9, 16, 25
+let currentBingoPickedCharts = [];
+let currentBingoBackupCharts = [];
+
+function getBingoTableData(tableType) {
+  if (tableType === "DBM9") return currentDbm9Data;
+  if (tableType === "DBM10") return currentDbm10Data;
+  return currentDbrData;
+}
+
+function getBingoTableLabel(tableType, tierName) {
+  if (tableType === "DBM9") return `☆9 DBM · ${tierName}`;
+  if (tableType === "DBM10") return `☆10 DBM · ${tierName}`;
+  return `DBR 难度表 · ${tierName}`;
+}
+
+function matchBingoChartLamp(ch, lampFilter) {
+  if (!lampFilter) return true; // 不限
+  const lamp = ch.lamp || "NO_PLAY";
+  const rank = ch.rank ?? 0;
+  if (lampFilter === "NO_PLAY") return lamp === "NO_PLAY";
+  if (lampFilter === "NOT_GREEN") return rank < 3; // NO_PLAY, FAILED, A-CLEAR
+  if (lampFilter === "NOT_CLEARED") return rank < 2; // NO_PLAY, FAILED
+  return lamp === lampFilter;
+}
+
+function openBingoModal(tableType, tierName) {
+  currentBingoTableType = tableType || "DBR";
+  currentBingoTierName = tierName || "ЯЯ1";
+
+  const modal = document.getElementById("bingo-modal");
+  if (!modal) return;
+
+  const badgeEl = document.getElementById("bingo-modal-tier-badge");
+  if (badgeEl) {
+    badgeEl.textContent = getBingoTableLabel(currentBingoTableType, currentBingoTierName);
+  }
+
+  // Reset filters to requested defaults: 等级 = 不限 (""), ClearType = 未游玩 ("NO_PLAY")
+  const levelSel = document.getElementById("bingo-filter-level");
+  if (levelSel) levelSel.value = "";
+  const lampSel = document.getElementById("bingo-filter-lamp");
+  if (lampSel) lampSel.value = "NO_PLAY";
+
+  // Keep current size pill UI synced (default 25)
+  selectBingoSize(currentBingoSize, false);
+  updateBingoCandidateCount();
+
+  modal.style.display = "flex";
+
+  // Immediately generate initial random Bingo selection & JavaScript
+  generateBingoCardAndScript();
+}
+
+function closeBingoModal(e) {
+  if (e && e.target && e.target.id !== "bingo-modal" && !e.target.classList.contains("modal-close-btn")) {
+    return;
+  }
+  const modal = document.getElementById("bingo-modal");
+  if (modal) modal.style.display = "none";
+}
+
+function selectBingoSize(size, shouldRegenerate = true) {
+  currentBingoSize = Number(size) || 25;
+  const pills = document.querySelectorAll("#bingo-size-pills .bingo-size-pill");
+  pills.forEach(p => {
+    if (Number(p.getAttribute("data-size")) === currentBingoSize) {
+      p.classList.add("active");
+    } else {
+      p.classList.remove("active");
+    }
+  });
+  updateBingoCandidateCount();
+  if (shouldRegenerate) {
+    generateBingoCardAndScript();
+  }
+}
+
+function onBingoFilterChange() {
+  updateBingoCandidateCount();
+}
+
+function onBingoTargetClearTypeChange() {
+  if (currentBingoPickedCharts.length > 0) {
+    const clearTypeVal = document.getElementById("bingo-target-cleartype")?.value || "4";
+    const metaLabel = getBingoTableLabel(currentBingoTableType, currentBingoTierName);
+    const jsCode = buildEagateBingoScript(currentBingoPickedCharts, currentBingoSize, clearTypeVal, metaLabel, currentBingoBackupCharts);
+    currentBingoRawJs = jsCode;
+    const jsOutput = document.getElementById("bingo-js-output");
+    if (jsOutput) jsOutput.value = jsCode;
+  }
+}
+
+function getFilteredTierCandidates(tableData, tierObj, levelFilter, lampFilter) {
+  if (!tierObj || !tierObj.charts) return [];
+  return tierObj.charts.filter(ch => {
+    // Must be playable on current arcade (eagate bingo card_set_music only lists AC playable charts)
+    if (!matchChartAvail(ch, "AC_PLAYABLE")) return false;
+    if (levelFilter && Number(ch.level) !== Number(levelFilter)) return false;
+    if (!matchBingoChartLamp(ch, lampFilter)) return false;
+    return true;
+  });
+}
+
+function updateBingoCandidateCount() {
+  const tableData = getBingoTableData(currentBingoTableType);
+  const tiers = tableData?.tiers || [];
+  const tierObj = tiers.find(t => t.tier === currentBingoTierName);
+  const levelFilter = document.getElementById("bingo-filter-level")?.value || "";
+  const lampFilter = document.getElementById("bingo-filter-lamp")?.value ?? "NO_PLAY";
+
+  const exactMatches = getFilteredTierCandidates(tableData, tierObj, levelFilter, lampFilter);
+  const badge = document.getElementById("bingo-pool-count-badge");
+  if (badge) {
+    badge.textContent = `当前档位符合条件: ${exactMatches.length} 首`;
+    if (exactMatches.length >= currentBingoSize) {
+      badge.style.color = "var(--lamp-easy)";
+      badge.style.borderColor = "rgba(0, 230, 118, 0.45)";
+      badge.style.background = "rgba(0, 230, 118, 0.12)";
+    } else {
+      badge.style.color = "#ffb300";
+      badge.style.borderColor = "rgba(255, 179, 0, 0.45)";
+      badge.style.background = "rgba(255, 179, 0, 0.12)";
+    }
+  }
+}
+
+function shuffleArray(arr) {
+  const copy = arr.slice();
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
+}
+
+function generateBingoCardAndScript() {
+  const tableData = getBingoTableData(currentBingoTableType);
+  const tiers = tableData?.tiers || [];
+  const tierIdx = tiers.findIndex(t => t.tier === currentBingoTierName);
+  const tierObj = tierIdx >= 0 ? tiers[tierIdx] : null;
+
+  const levelFilter = document.getElementById("bingo-filter-level")?.value || "";
+  const lampFilter = document.getElementById("bingo-filter-lamp")?.value ?? "NO_PLAY";
+  const autoSupplement = document.getElementById("bingo-auto-supplement")?.checked ?? true;
+  const clearTypeVal = document.getElementById("bingo-target-cleartype")?.value || "4";
+
+  updateBingoCandidateCount();
+
+  const picked = [];
+  const backups = [];
+  const MAX_BACKUPS = 15;
+  const usedSongKeys = new Set();
+
+  function addCandidatesFromList(candidates, sourceTierLabel) {
+    const shuffled = shuffleArray(candidates);
+    for (const ch of shuffled) {
+      if (picked.length >= currentBingoSize && backups.length >= MAX_BACKUPS) break;
+      const uniqueKey = (ch.song_key || ch.song_title || "").toLowerCase();
+      if (usedSongKeys.has(uniqueKey)) continue;
+      usedSongKeys.add(uniqueKey);
+      const item = {
+        ...ch,
+        _bingo_tier: sourceTierLabel || currentBingoTierName
+      };
+      if (picked.length < currentBingoSize) {
+        picked.push(item);
+      } else if (backups.length < MAX_BACKUPS) {
+        backups.push(item);
+      }
+    }
+  }
+
+  // 1. Primary pool: exact tier + exact level + exact lamp filter
+  if (tierObj) {
+    const primaryPool = getFilteredTierCandidates(tableData, tierObj, levelFilter, lampFilter);
+    addCandidatesFromList(primaryPool, tierObj.tier);
+  }
+
+  // 2. If not enough and autoSupplement is enabled:
+  // STRICTLY preserve lampFilter (e.g. if user chose NO_PLAY, NEVER pull already-played FAILED/CLEAR charts like BLACK JACKAL!)
+  // Also if user is in "未划分", NEVER pull already-classified tiers!
+  if (picked.length < currentBingoSize && autoSupplement && tierObj) {
+    // 2a. If NOT in "未划分", expand outward ±1, ±2... to adjacent classified tiers with SAME levelFilter & SAME lampFilter
+    if (tierObj.tier !== "未划分") {
+      for (let offset = 1; offset < tiers.length && picked.length < currentBingoSize; offset++) {
+        const neighbors = [];
+        if (tierIdx + offset < tiers.length && tiers[tierIdx + offset].tier !== "未划分") {
+          neighbors.push(tiers[tierIdx + offset]);
+        }
+        if (tierIdx - offset >= 0 && tiers[tierIdx - offset].tier !== "未划分") {
+          neighbors.push(tiers[tierIdx - offset]);
+        }
+        for (const nb of neighbors) {
+          const nbPool = getFilteredTierCandidates(tableData, nb, levelFilter, lampFilter);
+          addCandidatesFromList(nbPool, nb.tier);
+        }
+      }
+    }
+
+    // 2b. If levelFilter was set and still not enough, relax ONLY levelFilter (still strictly keep lampFilter!)
+    if (picked.length < currentBingoSize && levelFilter) {
+      const sameTierRelaxLevel = getFilteredTierCandidates(tableData, tierObj, "", lampFilter);
+      addCandidatesFromList(sameTierRelaxLevel, tierObj.tier);
+    }
+  }
+
+  currentBingoPickedCharts = picked;
+  currentBingoBackupCharts = backups;
+  renderBingoPreviewGrid(picked, currentBingoSize);
+
+  const metaLabel = getBingoTableLabel(currentBingoTableType, currentBingoTierName);
+  const jsCode = buildEagateBingoScript(picked, currentBingoSize, clearTypeVal, metaLabel, backups);
+  currentBingoRawJs = jsCode;
+  const jsOutput = document.getElementById("bingo-js-output");
+  if (jsOutput) {
+    jsOutput.value = jsCode;
+  }
+
+  const copyBtn = document.getElementById("btn-copy-bingo-js");
+  if (copyBtn) {
+    copyBtn.textContent = "💻 复制电脑版 JS";
+  }
+  const safariBtn = document.getElementById("btn-copy-bingo-safari");
+  if (safariBtn) {
+    safariBtn.textContent = "📱 复制 Safari 书签版";
+  }
+}
+
+function renderBingoPreviewGrid(charts, targetSize) {
+  const grid = document.getElementById("bingo-preview-grid");
+  const titleEl = document.getElementById("bingo-preview-title");
+  if (!grid) return;
+
+  grid.className = `bingo-preview-grid size-${targetSize}`;
+  if (titleEl) {
+    titleEl.textContent = `📋 已随机抽取歌单预览 (${charts.length} / ${targetSize} 首 · 全 SP 谱面)`;
+  }
+
+  if (!charts || charts.length === 0) {
+    grid.innerHTML = `
+      <div style="grid-column: 1 / -1; text-align: center; padding: 1.8rem; color: var(--text-muted);">
+        ⚠️ 当前筛选条件下没有匹配的曲目，请放宽「范围（等级 / ClearType）」或勾选「不足时自动补齐曲目数」。
+      </div>
+    `;
+    return;
+  }
+
+  grid.innerHTML = charts.map((ch, idx) => {
+    const diffChar = (ch.difficulty || "ANOTHER").slice(0, 1);
+    const diffBadgeClass = `card-diff-${diffChar}`;
+    const lampClass = getLampPillClass(ch.lamp);
+    const lampShort = formatLampShort(ch.lamp);
+    const tierTag = ch._bingo_tier || currentBingoTierName;
+
+    return `
+      <div class="bingo-preview-cell">
+        <div class="bingo-cell-top">
+          <span class="bingo-cell-num">#${idx + 1}</span>
+          <div style="display: flex; align-items: center; gap: 3px;">
+            <span class="card-diff-badge ${diffBadgeClass}" style="font-size: 0.62rem; padding: 0.05rem 0.28rem;">SP ${diffChar}</span>
+            <span class="card-lvl-badge" style="font-size: 0.66rem;">☆${ch.level}</span>
+          </div>
+        </div>
+        <div class="bingo-cell-title" title="${escapeHtml(ch.song_title)}">${escapeHtml(ch.song_title)}</div>
+        <div class="bingo-cell-bottom">
+          <span class="card-lamp-badge ${lampClass}" style="font-size: 0.58rem; padding: 0.05rem 0.28rem;">${lampShort}</span>
+          <span style="font-weight: 700; color: var(--accent-cyan);">${escapeHtml(tierTag)}</span>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function buildEagateBingoScript(pickedCharts, targetSize, clearTypeVal, metaLabel, backupCharts = []) {
+  if (!pickedCharts || pickedCharts.length === 0) {
+    return "// 当前未选出任何歌曲，请先调整筛选范围并点击「随机生成 Bingo 与脚本」";
+  }
+
+  const mapSong = ch => ({
+    title: ch.eagate_title || ch.song_title || ch.base_title || ch.raw_title || "",
+    base: ch.base_title || ch.song_title || "",
+    raw: ch.song_title || ch.raw_title || "",
+    level: Number(ch.level) || 10,
+    diff: (ch.difficulty || "ANOTHER").toUpperCase(),
+    version: (ch.eagate_version !== null && ch.eagate_version !== undefined) ? (Number(ch.eagate_version) + 1) : (Number(ch.version) || 34),
+    verName: ch.version_name || "",
+    tier: ch._bingo_tier || currentBingoTierName
+  });
+  const songPayload = pickedCharts.map(mapSong);
+  const backupPayload = (backupCharts || []).map(mapSong);
+
+  const clearTypeNames = {
+    "2": "ASSIST CLEAR",
+    "3": "EASY CLEAR",
+    "4": "CLEAR",
+    "5": "HARD CLEAR",
+    "6": "EX HARD CLEAR",
+    "7": "FULLCOMBO CLEAR"
+  };
+  const clearTypeLabel = clearTypeNames[String(clearTypeVal)] || "CLEAR";
+
+  return `(async function() {
+  /* =========================================================================
+   * IIDX E-AMUSEMENT BINGO 一键自动生成脚本
+   * 来源档位: ${metaLabel} | 规格: ${targetSize}首 | 目标灯: ${clearTypeLabel}
+   * 用法: 在 https://p.eagate.573.jp/game/2dx/34/rival/bingo/card_create.html
+   *       打开浏览器控制台 (F12 -> Console) 粘贴本代码并回车即可自动创建完成！
+   * ========================================================================= */
+  const TARGET_SIZE = ${Number(targetSize)};
+  const CLEAR_TYPE = "${String(clearTypeVal)}";
+  const BINGO_SONGS = ${JSON.stringify(songPayload)};
+  const BACKUP_SONGS = ${JSON.stringify(backupPayload)};
+
+  if (!location.hostname.includes("573.jp")) {
+    alert("请在 KONAMI 官网 Bingo 页面 (p.eagate.573.jp) 的控制台中粘贴运行本脚本！");
+    return;
+  }
+
+  const oldHud = document.getElementById("iidx-bingo-auto-hud");
+  if (oldHud) oldHud.remove();
+
+  const hud = document.createElement("div");
+  hud.id = "iidx-bingo-auto-hud";
+  hud.style.cssText = "position:fixed;top:12px;right:12px;left:auto;width:min(370px,calc(100vw - 24px));max-width:calc(100vw - 24px);box-sizing:border-box;background:#111622;color:#e2e8f0;border:2px solid #00e5ff;border-radius:10px;padding:12px;z-index:999999;font-family:-apple-system,sans-serif;font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,0.85);";
+  hud.innerHTML = \`
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-weight:bold;color:#00e5ff;font-size:14px;">
+      <span>🎲 Bingo 自动填入中 (${escapeHtml(metaLabel)})</span>
+      <span id="bingo-hud-pct">0 / \${BINGO_SONGS.length}</span>
+    </div>
+    <div style="height:8px;background:#1e293b;border-radius:4px;overflow:hidden;margin-bottom:8px;">
+      <div id="bingo-hud-bar" style="width:0%;height:100%;background:linear-gradient(90deg,#00e5ff,#00e676);transition:width 0.2s;"></div>
+    </div>
+    <div id="bingo-hud-log" style="height:145px;overflow-y:auto;background:#070a10;padding:6px;border-radius:6px;font-family:monospace;font-size:11px;line-height:1.45;color:#94a3b8;"></div>
+  \`;
+  document.body.appendChild(hud);
+
+  function log(msg, color = "#94a3b8") {
+    const box = document.getElementById("bingo-hud-log");
+    if (!box) return;
+    const d = document.createElement("div");
+    d.style.color = color;
+    d.textContent = msg;
+    box.appendChild(d);
+    box.scrollTop = box.scrollHeight;
+    console.log("[IIDX-Bingo]", msg);
+  }
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const basePath = location.pathname.includes("/rival/bingo/")
+    ? location.pathname.substring(0, location.pathname.indexOf("/rival/bingo/") + "/rival/bingo/".length)
+    : "/game/2dx/34/rival/bingo/";
+  const cardCreateUrl = basePath + "card_create.html";
+  const cardSetMusicUrl = basePath + "card_set_music.html";
+  const cardSetClearTypeUrl = basePath + "card_set_cleartype.html";
+
+  function norm(s) {
+    return String(s || "")
+      .normalize("NFKD")
+      .replace(/[\\u0300-\\u036f]/g, "")
+      .replace(/[øØöÖ0]/g, "o")
+      .replace(/[иИ]/g, "n")
+      .replace(/[æÆ]/g, "ae")
+      .replace(/[œŒ]/g, "oe")
+      .replace(/ß/g, "ss")
+      .toLowerCase()
+      .replace(/[\\u3000\\s]+/g, "")
+      .replace(/[！-～]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+      .replace(/[^a-z0-9\\u3040-\\u9fff\\u30a0-\\u30ff]/g, "");
+  }
+
+  function normBasic(s) {
+    return String(s || "")
+      .toLowerCase()
+      .replace(/[！-～]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+      .replace(/[\\u3000\\s]+/g, " ")
+      .trim();
+  }
+
+  function extractTrailLevel(s) {
+    const m = String(s || "").trim().match(/\\s+(\\d{1,2})\\s*$/);
+    return m ? Number(m[1]) : 0;
+  }
+
+  function stripChartTokens(s) {
+    return String(s || "")
+      .replace(/\\b(SP|DP|SINGLE|DOUBLE)\\s*(BEGINNER|NORMAL|HYPER|ANOTHER|LEGGENDARIA)\\b/gi, " ")
+      .replace(/\\b(BEGINNER|NORMAL|HYPER|ANOTHER|LEGGENDARIA)\\b/gi, " ")
+      .replace(/\\b(SP|DP)\\b/gi, " ")
+      .replace(/☆\\s*\\d+/g, " ")
+      .replace(/選択|決定|クリアタイプ/g, " ")
+      .replace(/\\s+\\d{1,2}\\s*$/, " ")
+      .replace(/\\s+/g, " ")
+      .trim();
+  }
+
+  function fixBase64Token(val) {
+    return String(val || "").trim().replace(/ /g, "+");
+  }
+
+  function getSlotLinks(doc, size) {
+    const all = Array.from(doc.querySelectorAll('a[href*="card_set_music"]'));
+    if (all.length === size) return all;
+    const byMass = all.filter(a => (a.getAttribute("href") || "").includes("useMassNum=" + size));
+    if (byMass.length === size) return byMass;
+    for (const c of doc.querySelectorAll("#bingo-edit, .bingo-table, table, ul, .bingo_card, .card_box, div")) {
+      const sub = Array.from(c.querySelectorAll('a[href*="card_set_music"]'));
+      if (sub.length === size) return sub;
+    }
+    return all;
+  }
+
+  // IMPORTANT: Only extract the slot's search setInfo from search forms or card_set_music links!
+  // NEVER extract setInfo from <a href*="card_set_cleartype"> because those are song-bound setInfo tokens (e.g. Abyss SP BEGINNER)!
+  function extractSlotSetInfo(doc, rawHtml) {
+    if (doc) {
+      for (const f of doc.querySelectorAll("form")) {
+        const act = f.getAttribute("action") || "";
+        if (!act.includes("card_set_cleartype")) {
+          const inp = f.querySelector('input[name="setInfo"]');
+          if (inp && inp.value) return fixBase64Token(inp.value);
+        }
+      }
+      const inp = doc.querySelector('input[name="setInfo"]');
+      if (inp && inp.value) return fixBase64Token(inp.value);
+
+      const musicLink = doc.querySelector('a[href*="card_set_music"][href*="setInfo="]');
+      if (musicLink) {
+        const u = new URL(musicLink.getAttribute("href"), location.origin + basePath);
+        const s = u.searchParams.get("setInfo");
+        if (s) return fixBase64Token(s);
+      }
+    }
+    if (rawHtml) {
+      const m1 = rawHtml.match(/name=["']setInfo["'][^>]*value=["']([^"']+)["']/i) ||
+                 rawHtml.match(/value=["']([^"']+)["'][^>]*name=["']setInfo["']/i);
+      if (m1 && m1[1]) return fixBase64Token(m1[1]);
+      const m2 = rawHtml.match(/card_set_music\\.html\\?[^"']*?setInfo=([A-Za-z0-9+%/_=-]+)/i);
+      if (m2 && m2[1]) {
+        try { return fixBase64Token(decodeURIComponent(m2[1])); } catch (e) { return fixBase64Token(m2[1]); }
+      }
+    }
+    return "";
+  }
+
+  function getNoteDetailVal(diff) {
+    const d = String(diff || "ANOTHER").toUpperCase();
+    if (d === "BEGINNER") return "0";
+    if (d === "NORMAL") return "1";
+    if (d === "HYPER") return "2";
+    if (d === "ANOTHER") return "3";
+    if (d === "LEGGENDARIA") return "4";
+    return "3";
+  }
+
+  function getTitleAlphaIdx(title) {
+    const s = String(title || "").trim().replace(/^[¡!¿?'"“”‘’([【（「『]+/, "").trim();
+    if (!s) return 7;
+    const ch = s[0].toUpperCase();
+    const code = ch.charCodeAt(0);
+    if (code >= 65 && code <= 68) return 0;
+    if (code >= 69 && code <= 72) return 1;
+    if (code >= 73 && code <= 76) return 2;
+    if (code >= 77 && code <= 80) return 3;
+    if (code >= 81 && code <= 84) return 4;
+    if (code >= 85 && code <= 90) return 5;
+    if (code >= 48 && code <= 57) return 6;
+    return 7;
+  }
+
+  function resolveVersionParam(entryDoc, song) {
+    const vNum = Number(song.version);
+    // In IIDX 34: version 34 (ZINRAI) -> 33, version 33 (Sparkle Shower) -> 32, ..., version 2 (2nd style) -> 1, version 1 -> 0
+    const fallbackVal = (vNum >= 1 && vNum <= 34) ? String(vNum - 1) : "33";
+    if (!entryDoc) return fallbackVal;
+    const sel = entryDoc.querySelector('select[name="version"]');
+    if (!sel) return fallbackVal;
+    const opts = Array.from(sel.options);
+    const vName = (song.verName || "").toLowerCase().trim();
+    if (vName && vName !== "cs") {
+      const byName = opts.find(o => o.textContent.toLowerCase().includes(vName));
+      if (byName) return byName.value;
+    }
+    if (vNum >= 1) {
+      const byNum = opts.find(o => new RegExp("(^|\\\\D)" + vNum + "(st|nd|rd|th|\\\\s|$)", "i").test(o.textContent));
+      if (byNum) return byNum.value;
+    }
+    return fallbackVal;
+  }
+
+  function findBestCandidate(doc, song, usedSetInfos, allowFallback = false) {
+    const links = Array.from(doc.querySelectorAll('a[href*="card_set_cleartype"]'));
+    const forms = Array.from(doc.querySelectorAll('form[action*="card_set_cleartype"]'));
+    const parsedList = [];
+
+    links.forEach((a, idx) => {
+      const href = a.getAttribute("href") || "";
+      const u = new URL(href, location.origin + basePath);
+      const setInfo = fixBase64Token(u.searchParams.get("setInfo") || "");
+      const param = fixBase64Token(u.searchParams.get("param") || "");
+      const row = a.closest("tr, li, dd, .music_box, .list_item") || a.parentElement;
+      const rawText = (row ? row.innerText : a.innerText).replace(/\\s+/g, " ").trim();
+      const linkText = a.innerText.replace(/\\s+/g, " ").trim();
+      const rowLevel = extractTrailLevel(rawText);
+      const candTitle = stripChartTokens(rawText) || stripChartTokens(linkText);
+
+      let ancestorCtx = "";
+      let cur = a;
+      for (let d = 0; d < 5 && cur; d++) {
+        ancestorCtx += " " + (cur.id || "") + " " + (cur.className || "");
+        cur = cur.parentElement;
+      }
+      const imgs = row ? Array.from(row.querySelectorAll("img")).map(im => (im.alt || "") + " " + (im.src || "")).join(" ") : "";
+      const ctx = (rawText + " " + linkText + " " + ancestorCtx + " " + imgs).toUpperCase();
+
+      parsedList.push({ a, href: u.toString(), setInfo, param, rawText, linkText, rowLevel, candTitle, ctx, idx });
+    });
+
+    forms.forEach((f, fIdx) => {
+      const setInfo = fixBase64Token(f.querySelector('input[name="setInfo"]')?.value || "");
+      const param = fixBase64Token(f.querySelector('input[name="param"]')?.value || "");
+      if (!setInfo) return;
+      const row = f.closest("tr, li, dd, .music_box, .list_item") || f.parentElement;
+      const rawText = (row ? row.innerText : f.innerText).replace(/\\s+/g, " ").trim();
+      const linkText = f.innerText.replace(/\\s+/g, " ").trim();
+      const rowLevel = extractTrailLevel(rawText);
+      const candTitle = stripChartTokens(rawText) || stripChartTokens(linkText);
+      const ctx = (rawText + " " + linkText + " " + (row?.className || "")).toUpperCase();
+      parsedList.push({ a: f, href: cardSetClearTypeUrl, setInfo, param, rawText, linkText, rowLevel, candTitle, ctx, idx: 10000 + fIdx });
+    });
+
+    if (!parsedList.length) return null;
+
+    const targetsBasic = [song.title, song.base, song.raw].filter(Boolean).map(normBasic);
+    const targetsNorm = [song.title, song.base, song.raw].filter(Boolean).map(norm).filter(Boolean);
+    const targetDiff = (song.diff || "HYPER").toUpperCase();
+    const targetLevel = Number(song.level) || 10;
+
+    let best = null;
+    let bestScore = -99999;
+
+    for (const item of parsedList) {
+      const cBasic = normBasic(item.candTitle);
+      const cNorm = norm(item.candTitle);
+      const lBasic = normBasic(stripChartTokens(item.linkText));
+      const lNorm = norm(stripChartTokens(item.linkText));
+
+      let titleScore = 0;
+      if (targetsBasic.some(t => t && (cBasic === t || lBasic === t))) {
+        titleScore = 1000;
+      } else if (targetsNorm.some(t => t && (cNorm === t || lNorm === t))) {
+        titleScore = 950;
+      } else if (targetsBasic.some(t => t.length >= 3 && cBasic.length >= 3 && (cBasic.startsWith(t + " ") || cBasic.startsWith(t + "(")))) {
+        titleScore = 780;
+      } else if (targetsNorm.some(t => t.length >= 5 && cNorm.length >= 5 && (Math.min(t.length, cNorm.length) / Math.max(t.length, cNorm.length) >= 0.7) && (cNorm.includes(t) || t.includes(cNorm)))) {
+        titleScore = 450;
+      }
+
+      if (titleScore === 0) continue;
+
+      let styleScore = 0;
+      const hasDp = /\\bDP\\b|DOUBLE|STYLE_DP|TYPE_DP/.test(item.ctx) && !/\\bSP\\b/.test(item.linkText.toUpperCase());
+      const hasSp = /\\bSP\\b|SINGLE|STYLE_SP|TYPE_SP/.test(item.ctx);
+      if (hasDp) styleScore -= 800;
+      if (hasSp) styleScore += 200;
+
+      // Match level if extracted from row trailing number
+      if (item.rowLevel > 0) {
+        if (item.rowLevel === targetLevel) styleScore += 250;
+        else styleScore -= 300;
+      }
+
+      if (item.ctx.includes(targetDiff)) {
+        styleScore += 180;
+      } else if (
+        (targetDiff !== "HYPER" && item.ctx.includes("HYPER")) ||
+        (targetDiff !== "ANOTHER" && item.ctx.includes("ANOTHER")) ||
+        (targetDiff !== "NORMAL" && item.ctx.includes("NORMAL")) ||
+        (targetDiff !== "LEGGENDARIA" && item.ctx.includes("LEGGENDARIA"))
+      ) {
+        styleScore -= 150;
+      }
+
+      const totalScore = titleScore + styleScore - item.idx * 0.001;
+      if (totalScore > bestScore) {
+        bestScore = totalScore;
+        best = { ...item, matchedExact: true };
+      }
+    }
+
+    if (best) return best;
+    if (!allowFallback) return null;
+
+    // Fallback: ONLY pick an unused SP chart that matches the target level (never pick SP BEGINNER Lv1-3 A-list songs!)
+    const spSameLevelPool = parsedList.filter(item => {
+      if (usedSetInfos.has(item.setInfo.slice(-22))) return false;
+      const hasDp = /\\bDP\\b|DOUBLE|STYLE_DP|TYPE_DP/.test(item.ctx) && !/\\bSP\\b/.test(item.linkText.toUpperCase());
+      if (hasDp) return false;
+      if (item.rowLevel > 0 && item.rowLevel !== targetLevel) return false;
+      return true;
+    });
+    if (spSameLevelPool.length > 0) {
+      const fallback = spSameLevelPool[Math.floor(Math.random() * spSameLevelPool.length)];
+      return { ...fallback, matchedExact: false };
+    }
+    return null;
+  }
+
+  try {
+    let currentDoc = document;
+    let slotLinks = getSlotLinks(currentDoc, TARGET_SIZE);
+
+    // Step 0: If on initial card_create.html size selection form, POST useMassNum & bingoTag to initialize the grid!
+    if (slotLinks.length !== TARGET_SIZE) {
+      log("正在通过 POST 初始化 " + TARGET_SIZE + " 格 Bingo 创卡宫格...", "#38bdf8");
+      const initBody = new URLSearchParams({
+        useMassNum: String(TARGET_SIZE),
+        bingoTag: "0"
+      });
+      const initRes = await fetch(cardCreateUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: initBody.toString(),
+        redirect: "follow"
+      });
+      if (!initRes.ok) throw new Error("初始化 Bingo 宫格失败: HTTP " + initRes.status);
+      currentDoc = new DOMParser().parseFromString(await initRes.text(), "text/html");
+      slotLinks = getSlotLinks(currentDoc, TARGET_SIZE);
+    }
+
+    if (slotLinks.length === 0) {
+      throw new Error("未在页面检测到 Bingo 格子链接，请确认已登录并位于 card_create.html 页面！");
+    }
+
+    const usedSongSuffixes = new Set();
+    let backupCursor = 0;
+    let latestParam = fixBase64Token(new URL(location.href).searchParams.get("param") || currentDoc.querySelector('input[name="param"]')?.value || "");
+
+    async function searchExactSongOnSlot(targetSong, slotIdx, slotSetInfoInit, paramVal) {
+      const difficultIdx = Math.max(0, Math.min(11, (Number(targetSong.level) || 10) - 1));
+      const resolvedVer = resolveVersionParam(null, targetSong);
+      const guessedAlpha = getTitleAlphaIdx(targetSong.title);
+      const noteDetailVal = getNoteDetailVal(targetSong.diff);
+      let slotSetInfo = slotSetInfoInit;
+
+      // Priority 1: search_version (each version + note_detail usually has only 10-30 songs -> NO pagination truncation!)
+      // Priority 2: search_alphabet (guessed bucket, plus OTHERS=7 if needed)
+      // Priority 3: search_difficult (level filter)
+      const plans = [
+        { btnName: "search_version", searchMode: "1", difficult: String(difficultIdx), version: resolvedVer, alphabet: String(guessedAlpha) },
+        { btnName: "search_alphabet", searchMode: "0", difficult: String(difficultIdx), version: resolvedVer, alphabet: String(guessedAlpha) },
+        { btnName: "search_difficult", searchMode: "2", difficult: String(difficultIdx), version: resolvedVer, alphabet: String(guessedAlpha) }
+      ];
+      if (guessedAlpha !== 7) {
+        plans.push({ btnName: "search_alphabet", searchMode: "0", difficult: String(difficultIdx), version: resolvedVer, alphabet: "7" });
+      }
+
+      const triedUrls = new Set();
+      let lastDoc = null;
+
+      for (const plan of plans) {
+        const qForm = new URLSearchParams();
+        qForm.set("style", "0");
+        qForm.set("note_detail", noteDetailVal);
+        qForm.set("alphabet", plan.alphabet);
+        qForm.set("version", plan.version);
+        qForm.set("difficult", plan.difficult);
+        qForm.set(plan.btnName, "楽曲表示");
+        qForm.set("index", String(slotIdx));
+        qForm.set("useMassNum", String(TARGET_SIZE));
+        qForm.set("bingoTag", "0");
+        qForm.set("param", paramVal);
+        qForm.set("decide", "1");
+        if (slotSetInfo) qForm.set("setInfo", slotSetInfo);
+
+        const url = cardSetMusicUrl + "?" + qForm.toString();
+        if (triedUrls.has(url)) continue;
+        triedUrls.add(url);
+
+        const listRes = await fetch(url, { method: "GET", credentials: "same-origin", redirect: "follow" });
+        if (!listRes.ok) continue;
+        const listHtml = await listRes.text();
+        const listDoc = new DOMParser().parseFromString(listHtml, "text/html");
+        lastDoc = listDoc;
+
+        if (!slotSetInfo) {
+          const found = extractSlotSetInfo(listDoc, listHtml);
+          if (found) slotSetInfo = found;
+        }
+
+        // STRICT exact match ONLY (allowFallback = false) — never grab A/D/BLACK JACKAL from official list!
+        const cand = findBestCandidate(listDoc, targetSong, usedSongSuffixes, false);
+        if (cand && cand.matchedExact && !usedSongSuffixes.has(cand.setInfo.slice(-22))) {
+          return { chosen: cand, lastDoc };
+        }
+      }
+      return { chosen: null, lastDoc };
+    }
+
+    for (let i = 0; i < BINGO_SONGS.length; i++) {
+      let song = BINGO_SONGS[i];
+      slotLinks = getSlotLinks(currentDoc, TARGET_SIZE);
+
+      const targetSlotA = slotLinks.find(a => {
+        try {
+          const u = new URL(a.getAttribute("href"), location.origin + basePath);
+          return u.searchParams.get("index") === String(i);
+        } catch (e) {
+          return false;
+        }
+      }) || (slotLinks.length >= BINGO_SONGS.length ? slotLinks[i] : slotLinks[0]);
+
+      if (!targetSlotA) throw new Error("第 " + (i + 1) + " 格未找到对应的「設定する」链接！");
+
+      const slotEntryUrlObj = new URL(targetSlotA.getAttribute("href"), location.origin + basePath);
+      const slotSetInfo = fixBase64Token(slotEntryUrlObj.searchParams.get("setInfo") || "");
+      const currentParam = fixBase64Token(slotEntryUrlObj.searchParams.get("param") || currentDoc.querySelector('input[name="param"]')?.value || latestParam);
+
+      log("[" + (i + 1) + "/" + BINGO_SONGS.length + "] 搜寻: " + song.title + " (SP " + song.diff + " ☆" + song.level + ")");
+
+      let { chosen, lastDoc } = await searchExactSongOnSlot(song, i, slotSetInfo, currentParam);
+      let usedBackup = false;
+
+      // If primary song isn't found on official site (e.g. deleted/special chart), swap with next song from user's SAME-TIER BACKUP_SONGS!
+      while (!chosen && backupCursor < BACKUP_SONGS.length) {
+        const nextBackup = BACKUP_SONGS[backupCursor++];
+        log("  ↪ 官网未搜到《" + song.title + "》，改用同档备用曲: " + nextBackup.title, "#fbbf24");
+        song = nextBackup;
+        usedBackup = true;
+        const retry = await searchExactSongOnSlot(song, i, slotSetInfo, currentParam);
+        chosen = retry.chosen;
+        lastDoc = retry.lastDoc || lastDoc;
+      }
+
+      if (!chosen) {
+        throw new Error("第 " + (i + 1) + " 格未能找到《" + song.title + "》及同档备用曲目，已停止（拒绝填入无关曲目）！");
+      }
+
+      usedSongSuffixes.add(chosen.setInfo.slice(-22));
+      log("  ✅ 填入: " + song.title + " [SP " + song.diff + "]" + (usedBackup ? " (同档备用)" : ""), "#4ade80");
+
+      const pctEl = document.getElementById("bingo-hud-pct");
+      const barEl = document.getElementById("bingo-hud-bar");
+      if (pctEl) pctEl.textContent = (i + 1) + " / " + BINGO_SONGS.length;
+      if (barEl) barEl.style.width = Math.round(((i + 1) / BINGO_SONGS.length) * 100) + "%";
+
+      const postParam = chosen.param || currentParam;
+
+      // Step 3: On the final song, submit via a real DOM form so the browser lands natively on the completed card_create page!
+      if (i === BINGO_SONGS.length - 1) {
+        log("🎉 全部 " + BINGO_SONGS.length + " 首歌准备完毕，正在提交最后一格并跳转完成页...", "#00e5ff");
+        await sleep(300);
+        const finalForm = document.createElement("form");
+        finalForm.method = "POST";
+        finalForm.action = cardSetClearTypeUrl;
+        finalForm.target = "_self";
+        const fields = {
+          clear_type: CLEAR_TYPE,
+          param: postParam,
+          setInfo: chosen.setInfo,
+          decide: "1"
+        };
+        for (const [k, v] of Object.entries(fields)) {
+          const inp = document.createElement("input");
+          inp.type = "hidden";
+          inp.name = k;
+          inp.value = v;
+          finalForm.appendChild(inp);
+        }
+        document.body.appendChild(finalForm);
+        finalForm.submit();
+        return;
+      }
+
+      // For intermediate songs (1 .. N-1), submit ClearType POST via background fetch
+      const formBody = new URLSearchParams({
+        clear_type: CLEAR_TYPE,
+        param: postParam,
+        setInfo: chosen.setInfo,
+        decide: "1"
+      });
+
+      const postRes = await fetch(cardSetClearTypeUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: formBody.toString(),
+        redirect: "follow"
+      });
+      if (!postRes.ok) throw new Error("提交第 " + (i + 1) + " 格 ClearType 失败: HTTP " + postRes.status);
+
+      const postHtml = await postRes.text();
+      currentDoc = new DOMParser().parseFromString(postHtml, "text/html");
+
+      const updatedHiddenParam = currentDoc.querySelector('input[name="param"]')?.value;
+      if (updatedHiddenParam) latestParam = fixBase64Token(updatedHiddenParam);
+
+      if (getSlotLinks(currentDoc, TARGET_SIZE).length === 0) {
+        const backA = currentDoc.querySelector('a[href*="card_create"]');
+        if (backA) {
+          const nextUrl = new URL(backA.getAttribute("href"), location.origin + basePath).toString();
+          const nextRes = await fetch(nextUrl);
+          currentDoc = new DOMParser().parseFromString(await nextRes.text(), "text/html");
+        }
+      }
+
+      await sleep(160);
+    }
+  } catch (err) {
+    log("❌ 错误: " + err.message, "#ff5252");
+    console.error(err);
+  } finally {
+    if (typeof completion === "function") {
+      try { completion(); } catch (e) {}
+    }
+  }
+})();`;
+}
+
+function buildCompactSafariBookmarklet(pickedCharts, targetSize, clearTypeVal, backupCharts = []) {
+  if (!pickedCharts || pickedCharts.length === 0) return "";
+  // Compact tuple per song: [title, level, noteDetailIdx, verIdx, base?, raw?]
+  const diffMap = { BEGINNER: 0, NORMAL: 1, HYPER: 2, ANOTHER: 3, LEGGENDARIA: 4 };
+  const toTuple = ch => {
+    const t = ch.eagate_title || ch.song_title || ch.base_title || ch.raw_title || "";
+    const b = ch.base_title || "";
+    const r = ch.song_title || ch.raw_title || "";
+    const l = Number(ch.level) || 10;
+    const d = diffMap[(ch.difficulty || "ANOTHER").toUpperCase()] ?? 3;
+    const v = (ch.eagate_version !== null && ch.eagate_version !== undefined)
+      ? Math.max(0, Math.min(33, Number(ch.eagate_version)))
+      : Math.max(0, Math.min(33, (Number(ch.version) || 34) - 1));
+    const arr = [t, l, d, v];
+    if ((b && b !== t) || (r && r !== t)) {
+      arr.push(b !== t ? b : "");
+      if (r && r !== t && r !== b) arr.push(r);
+    }
+    return arr;
+  };
+  const songs = pickedCharts.map(toTuple);
+  const backups = (backupCharts || []).slice(0, 12).map(toTuple);
+
+  const toAsciiJson = obj => JSON.stringify(obj).replace(/[\u0080-\uffff]/g, ch =>
+    "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0")
+  );
+  const asciiSongsJson = toAsciiJson(songs);
+  const asciiBackupsJson = toAsciiJson(backups);
+
+  // Pure-ASCII compact bookmarklet: search_version FIRST (no pagination), STRICT exact match ONLY, swap from same-tier BK on miss!
+  const src =
+`(async()=>{` +
+`if(!location.hostname.includes("573.jp")){alert("Open e-amusement card_create.html first");return}` +
+`const N=${Number(targetSize)},CT="${String(clearTypeVal)}",S=${asciiSongsJson},BK=${asciiBackupsJson},` +
+`B=location.pathname.includes("/rival/bingo/")?location.pathname.slice(0,location.pathname.indexOf("/rival/bingo/")+13):"/game/2dx/34/rival/bingo/",` +
+`U1=B+"card_create.html",U2=B+"card_set_music.html",U3=B+"card_set_cleartype.html",` +
+`P=new DOMParser(),fx=v=>String(v||"").trim().replace(/ /g,"+"),` +
+`nb=s=>String(s||"").toLowerCase().replace(/[\\uff01-\\uff5e]/g,c=>String.fromCharCode(c.charCodeAt(0)-65248)).replace(/[\\u3000\\s]+/g," ").trim(),` +
+`nm=s=>nb(s).normalize("NFKD").replace(/[\\u0300-\\u036f]/g,"").replace(/[\\u00f8\\u00d80]/g,"o").replace(/[\\u0438\\u0418]/g,"n").replace(/[\\u00e6\\u00c6]/g,"ae").replace(/[\\u0153\\u0152]/g,"oe").replace(/[^a-z0-9\\u3040-\\u9fff\\u30a0-\\u30ff]/g,""),` +
+`st=s=>String(s||"").replace(/\\b(SP|DP|SINGLE|DOUBLE|BEGINNER|NORMAL|HYPER|ANOTHER|LEGGENDARIA)\\b/gi," ").replace(/\\u2606\\s*\\d+|\\u9078\\u629e|\\u6c7a\\u5b9a/gi," ").replace(/\\s+\\d{1,2}\\s*$/,"").replace(/\\s+/g," ").trim(),` +
+`al=t=>{const c=(t||"").trim().replace(/^[\\u00a1!\\u00bf?'"([\\u3010\\uff08\\u300c\\u300e]+/,"").toUpperCase().charCodeAt(0);return c>=65&&c<=68?0:c>=69&&c<=72?1:c>=73&&c<=76?2:c>=77&&c<=80?3:c>=81&&c<=84?4:c>=85&&c<=90?5:c>=48&&c<=57?6:7},` +
+`gl=d=>{const a=[...d.querySelectorAll('a[href*="card_set_music"]')];return a.length===N?a:a.filter(x=>(x.getAttribute("href")||"").includes("useMassNum="+N))};` +
+`let h=document.getElementById("iidx-bg-hud");if(h)h.remove();` +
+`h=document.createElement("div");h.id="iidx-bg-hud";h.style.cssText="position:fixed;top:10px;right:10px;z-index:999999;background:#111622;color:#0ff;border:2px solid #0ff;border-radius:8px;padding:8px 12px;font:bold 13px sans-serif;max-width:90vw";` +
+`h.textContent="Bingo 0/"+N;document.body.appendChild(h);` +
+`try{let doc=document,ls=gl(doc);` +
+`if(ls.length!==N){const r=await fetch(U1,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({useMassNum:N,bingoTag:0})});doc=P.parseFromString(await r.text(),"text/html");ls=gl(doc)}` +
+`if(!ls.length)throw Error("No Bingo slots found on card_create.html");` +
+`const used=new Set();let bki=0,sw=0,lp=fx(new URL(location.href).searchParams.get("param")||doc.querySelector('input[name="param"]')?.value||"");` +
+`const findOne=async(sg,idx,cp)=>{` +
+`const[title,lv,nd,ver,base,raw]=sg,ai=al(title),tb=[title,base,raw].filter(Boolean).map(nb),tn=[title,base,raw].filter(Boolean).map(nm).filter(Boolean);` +
+`const plans=[["search_version",lv-1,ver,ai],["search_alphabet",lv-1,ver,ai],["search_difficult",lv-1,ver,ai]];if(ai!==7)plans.push(["search_alphabet",lv-1,ver,7]);` +
+`for(const[bn,df,vv,aa]of plans){` +
+`const q=new URLSearchParams({style:0,note_detail:nd,alphabet:aa,version:vv,difficult:Math.max(0,Math.min(11,df)),[bn]:"\\u697d\\u66f2\\u8868\\u793a",index:idx,useMassNum:N,bingoTag:0,param:cp,decide:1});` +
+`const r=await fetch(U2+"?"+q,{credentials:"same-origin"});if(!r.ok)continue;` +
+`const d=P.parseFromString(await r.text(),"text/html"),as=[...d.querySelectorAll('a[href*="card_set_cleartype"]')];` +
+`let best=null,bs=0;` +
+`for(const a of as){` +
+`const u=new URL(a.getAttribute("href"),location.origin+B),si=fx(u.searchParams.get("setInfo")),pm=fx(u.searchParams.get("param"));` +
+`if(used.has(si.slice(-22)))continue;` +
+`const row=a.closest("tr,li,dd")||a.parentElement,tx=(row?row.innerText:a.innerText).replace(/\\s+/g," ").trim(),` +
+`ct=st(tx),lt=st(a.innerText),cb=nb(ct),lb=nb(lt),cn=nm(ct),ln=nm(lt);` +
+`let sc=0;` +
+`if(tb.some(t=>t&&(cb===t||lb===t)))sc=1000;` +
+`else if(tn.some(t=>t&&(cn===t||ln===t)))sc=950;` +
+`else if(tb.some(t=>t.length>=3&&cb.length>=3&&(cb.startsWith(t+" ")||cb.startsWith(t+"("))))sc=750;` +
+`else if(tn.some(t=>t.length>=5&&cn.length>=5&&(Math.min(t.length,cn.length)/Math.max(t.length,cn.length)>=0.7)&&(cn.includes(t)||t.includes(cn))))sc=450;` +
+`if(sc>bs){bs=sc;best={si,pm};if(sc>=950)return best}` +
+`}if(best)return best}return null};` +
+`for(let i=0;i<S.length;i++){` +
+`let sg=S[i];h.textContent="Bingo "+(i+1)+"/"+S.length+(sw?" (bk:"+sw+")":"")+" "+sg[0];ls=gl(doc);` +
+`const sa=ls.find(a=>new URL(a.getAttribute("href"),location.origin+B).searchParams.get("index")===String(i))||ls[i]||ls[0];` +
+`if(!sa)throw Error("Slot "+(i+1)+" link missing");` +
+`const su=new URL(sa.getAttribute("href"),location.origin+B),cp=fx(su.searchParams.get("param")||doc.querySelector('input[name="param"]')?.value||lp);` +
+`let pick=await findOne(sg,i,cp);` +
+`while(!pick&&bki<BK.length){sg=BK[bki++];sw++;h.textContent="Bingo "+(i+1)+"/"+S.length+" (bk:"+sw+") "+sg[0];pick=await findOne(sg,i,cp)}` +
+`if(!pick)throw Error("Not found: "+sg[0]);used.add(pick.si.slice(-22));` +
+`const pp=pick.pm||cp;` +
+`if(i===S.length-1){h.textContent="Done! Submitting...";const f=document.createElement("form");f.method="POST";f.action=U3;f.target="_self";` +
+`for(const[k,v]of Object.entries({clear_type:CT,param:pp,setInfo:pick.si,decide:1})){const inp=document.createElement("input");inp.type="hidden";inp.name=k;inp.value=v;f.appendChild(inp)}` +
+`document.body.appendChild(f);f.submit();return}` +
+`const pr=await fetch(U3,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({clear_type:CT,param:pp,setInfo:pick.si,decide:1})});` +
+`doc=P.parseFromString(await pr.text(),"text/html");lp=fx(doc.querySelector('input[name="param"]')?.value||lp);` +
+`if(!gl(doc).length){const ba=doc.querySelector('a[href*="card_create"]');if(ba){const nr=await fetch(new URL(ba.getAttribute("href"),location.origin+B));doc=P.parseFromString(await nr.text(),"text/html")}}` +
+`await new Promise(r=>setTimeout(r,120))}` +
+`}catch(e){h.style.color="#f55";h.textContent="Err:"+e.message;alert(e.message)}` +
+`finally{if(typeof completion==="function")try{completion()}catch(e){}}` +
+`})();`;
+
+  return "javascript:" + src;
+}
+
+function buildSafariBookmarkletFromJs(rawJs) {
+  if (currentBingoPickedCharts && currentBingoPickedCharts.length > 0) {
+    const clearTypeVal = document.getElementById("bingo-target-cleartype")?.value || "4";
+    return buildCompactSafariBookmarklet(currentBingoPickedCharts, currentBingoSize, clearTypeVal, currentBingoBackupCharts);
+  }
+  if (!rawJs || rawJs.startsWith("//")) return "";
+  const lines = rawJs.split(/\r?\n/).map(line => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("//")) return "";
+    return trimmed;
+  }).filter(Boolean);
+  let singleLine = lines.join(" ").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s{2,}/g, " ").trim();
+  return "javascript:" + singleLine;
+}
+
+function execCommandCopyFromTextarea(textarea, text) {
+  if (!textarea) return false;
+  textarea.value = text;
+  textarea.removeAttribute("readonly");
+  textarea.readOnly = false;
+  textarea.focus();
+  textarea.select();
+  try {
+    textarea.setSelectionRange(0, text.length);
+  } catch (e) {}
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch (e) {
+    ok = false;
+  }
+  return ok;
+}
+
+function copyTextToClipboardSafe(text, textarea, onSuccess, onFail) {
+  // IMPORTANT for iOS Safari:
+  // Call navigator.clipboard.writeText SYNCHRONOUSLY inside the click handler (before any await)
+  // and if not in secure context (e.g. LAN HTTP), call execCommand SYNCHRONOUSLY on the visible textarea!
+  if (navigator.clipboard && window.isSecureContext && typeof navigator.clipboard.writeText === "function") {
+    if (textarea) textarea.value = text;
+    navigator.clipboard.writeText(text).then(() => {
+      if (onSuccess) onSuccess();
+    }).catch(() => {
+      // Fallback: select the visible textarea so user can tap iOS native Copy immediately
+      const ok = execCommandCopyFromTextarea(textarea, text);
+      if (ok && onSuccess) onSuccess();
+      else if (onFail) onFail();
+    });
+    return;
+  }
+
+  // Non-HTTPS (LAN IP) synchronous copy from visible editable textarea
+  const ok = execCommandCopyFromTextarea(textarea, text);
+  if (ok) {
+    if (onSuccess) onSuccess();
+  } else {
+    if (onFail) onFail();
+  }
+}
+
+let currentBingoRawJs = "";
+
+function copyBingoJavascript() {
+  const textarea = document.getElementById("bingo-js-output");
+  const btn = document.getElementById("btn-copy-bingo-js");
+  const rawJs = currentBingoRawJs || (textarea ? textarea.value : "");
+  if (!rawJs || rawJs.startsWith("//")) {
+    alert("请先点击「🎲 随机生成 Bingo 与脚本」！");
+    return;
+  }
+
+  copyTextToClipboardSafe(
+    rawJs,
+    textarea,
+    () => {
+      if (btn) {
+        btn.textContent = "✅ 已复制电脑版！";
+        btn.style.background = "linear-gradient(135deg, #00e676, #00b0ff)";
+        setTimeout(() => {
+          btn.textContent = "💻 复制电脑版 JS";
+          btn.style.background = "";
+        }, 2200);
+      }
+    },
+    () => {
+      alert("已将代码填入下方文本框并全选，请直接点弹出菜单里的「拷贝」！");
+    }
+  );
+}
+
+function copyBingoSafariBookmarklet() {
+  const textarea = document.getElementById("bingo-js-output");
+  const btn = document.getElementById("btn-copy-bingo-safari");
+  const rawJs = currentBingoRawJs || (textarea ? textarea.value : "");
+  if (!rawJs || rawJs.startsWith("//")) {
+    alert("请先点击「🎲 随机生成 Bingo 与脚本」！");
+    return;
+  }
+
+  const bookmarklet = buildSafariBookmarkletFromJs(rawJs);
+  if (!bookmarklet) {
+    alert("请先点击「🎲 随机生成 Bingo 与脚本」！");
+    return;
+  }
+
+  copyTextToClipboardSafe(
+    bookmarklet,
+    textarea,
+    () => {
+      if (btn) {
+        btn.textContent = "✅ 已复制 Safari 书签版！";
+        btn.style.background = "linear-gradient(135deg, #00e676, #00b0ff)";
+        setTimeout(() => {
+          btn.textContent = "📱 复制 Safari 书签版";
+          btn.style.background = "linear-gradient(135deg, #f59e0b, #ec4899)";
+        }, 2400);
+      }
+    },
+    () => {
+      alert("已将 Safari 书签代码填入下方文本框并全选，请直接点弹出菜单里的「拷贝」！");
+    }
+  );
+}
+
