@@ -11,25 +11,43 @@ let claimTargetUser = null; // {id, dj_name} when claiming a legacy account
 
 function getCurrentUserId() {
   const uid = localStorage.getItem("iidx_user_id");
-  return uid ? parseInt(uid) : 1;
+  if (uid !== null && uid !== "") {
+    const parsed = parseInt(uid, 10);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return authUser ? authUser.id : 0; // 0 = Guest (no personal scores shown on cards)
 }
 
 function getCurrentDjName() {
+  const uid = getCurrentUserId();
+  if (uid === 0) return "Guest";
   const saved = localStorage.getItem("iidx_dj_name");
-  if (!saved || (saved === "MAIN" && getCurrentUserId() === 1)) {
+  if (!saved || (saved === "MAIN" && uid === 1)) {
     return "AdminDog";
   }
   return saved;
 }
 
 function canEditCurrentProfile() {
-  if (!authUser) return false;
-  return authUser.id === getCurrentUserId() || Boolean(authUser.is_admin);
+  const uid = getCurrentUserId();
+  if (!authUser || uid === 0) return false;
+  return authUser.id === uid || Boolean(authUser.is_admin);
 }
 
-function setCurrentUser(id, name) {
-  localStorage.setItem("iidx_user_id", id);
-  localStorage.setItem("iidx_dj_name", name);
+function setCurrentUser(id, name, isManualSpectate = false) {
+  if (!id || id === 0) {
+    localStorage.removeItem("iidx_user_id");
+    localStorage.removeItem("iidx_dj_name");
+    localStorage.removeItem("iidx_guest_spectating");
+  } else {
+    localStorage.setItem("iidx_user_id", id);
+    localStorage.setItem("iidx_dj_name", name);
+    if (isManualSpectate && !authUser) {
+      localStorage.setItem("iidx_guest_spectating", "1");
+    } else if (authUser && authUser.id === id) {
+      localStorage.removeItem("iidx_guest_spectating");
+    }
+  }
   updateUserDisplay();
   loadScores();
   currentDbrData = null;
@@ -51,33 +69,49 @@ function updateUserDisplay() {
     if (authUser) {
       const editable = canEditCurrentProfile();
       authTextEl.innerText = authUser.is_admin
-        ? `🛡️ ${authUser.dj_name}`
-        : (editable ? `✅ ${authUser.dj_name}` : `👤 ${authUser.dj_name} (围观)`);
+        ? `${authUser.dj_name}`
+        : (editable ? `${authUser.dj_name}` : `${authUser.dj_name} (围观)`);
       authBtn.style.borderColor = editable ? "rgba(0, 230, 118, 0.55)" : "rgba(0, 229, 255, 0.45)";
     } else {
-      authTextEl.innerText = "🔐 登录 / 注册";
+      authTextEl.innerText = "登录 / 注册";
       authBtn.style.borderColor = "rgba(255, 215, 0, 0.5)";
     }
   }
 }
 
 async function initAuthState() {
+  const prevUid = getCurrentUserId();
   try {
     const res = await fetch("/api/auth/me");
     if (res.ok) {
       const data = await res.json();
       authUser = data.authenticated ? data.user : null;
-      if (authUser && !localStorage.getItem("iidx_user_id")) {
-        localStorage.setItem("iidx_user_id", authUser.id);
-        localStorage.setItem("iidx_dj_name", authUser.dj_name);
-      } else if (authUser && authUser.id === getCurrentUserId()) {
-        localStorage.setItem("iidx_dj_name", authUser.dj_name);
+      if (authUser) {
+        if (!localStorage.getItem("iidx_user_id") || getCurrentUserId() === 0) {
+          localStorage.setItem("iidx_user_id", authUser.id);
+          localStorage.setItem("iidx_dj_name", authUser.dj_name);
+        } else if (authUser.id === getCurrentUserId()) {
+          localStorage.setItem("iidx_dj_name", authUser.dj_name);
+        }
+      } else {
+        // Guest: never show another user's scores on cards unless explicitly spectating
+        if (localStorage.getItem("iidx_guest_spectating") !== "1") {
+          localStorage.removeItem("iidx_user_id");
+          localStorage.removeItem("iidx_dj_name");
+        }
       }
     }
   } catch (e) {
     console.warn("Auth state check failed:", e);
   }
   updateUserDisplay();
+  renderObsPluginTab();
+  if (getCurrentUserId() !== prevUid) {
+    loadScores();
+    currentDbrData = null;
+    currentDbm9Data = null;
+    currentDbm10Data = null;
+  }
 }
 
 function showAuthAlert(msg, isError = false) {
@@ -200,7 +234,7 @@ function closeUserModal(e) {
 }
 
 function selectUser(id, name) {
-  setCurrentUser(id, name);
+  setCurrentUser(id, name, true);
   closeUserModal();
 }
 
@@ -309,9 +343,9 @@ async function handleAuthLogout() {
     await fetch("/api/auth/logout", { method: "POST" });
   } catch (_) {}
   authUser = null;
-  updateUserDisplay();
+  setCurrentUser(0, "Guest", false);
   renderAuthPanel();
-  showAuthAlert("已退出登录（当前为公开围观模式）", false);
+  showAuthAlert("已退出登录（当前为 Guest 浏览模式）", false);
 }
 
 async function handleUpdateProfile() {
@@ -360,6 +394,63 @@ async function handleLoadApiToken() {
   }
 }
 
+function renderObsPluginTab() {
+  const guestBox = document.getElementById("obs-plugin-guest-box");
+  const userBox = document.getElementById("obs-plugin-user-box");
+  if (!guestBox || !userBox) return;
+  if (!authUser) {
+    guestBox.style.display = "block";
+    userBox.style.display = "none";
+  } else {
+    guestBox.style.display = "none";
+    userBox.style.display = "block";
+    const djEl = document.getElementById("obs-dj-name");
+    const uidEl = document.getElementById("obs-user-id");
+    if (djEl) djEl.innerText = authUser.dj_name || "-";
+    if (uidEl) uidEl.innerText = String(authUser.id);
+  }
+}
+
+function downloadObsPlugin() {
+  if (!authUser) {
+    openUserModal("auth");
+    return;
+  }
+  window.location.href = "/api/obs-plugin/download";
+}
+
+async function loadObsTabToken() {
+  try {
+    const res = await fetch("/api/auth/api-token");
+    const data = await res.json();
+    if (!res.ok) {
+      alert(data.detail || "请先登录");
+      return;
+    }
+    const el = document.getElementById("obs-api-token-preview");
+    if (el) el.innerText = data.api_token;
+    if (navigator.clipboard && data.api_token) {
+      await navigator.clipboard.writeText(data.api_token).catch(() => {});
+    }
+  } catch (e) {
+    alert("获取 Token 失败: " + e);
+  }
+}
+
+async function rotateObsTabToken() {
+  if (!confirm("确定要重置 API Token 吗？重置后请重新下载 OBS 插件或替换旧 Token。")) return;
+  try {
+    const res = await fetch("/api/auth/api-token/rotate", { method: "POST" });
+    const data = await res.json();
+    if (res.ok && data.api_token) {
+      const el = document.getElementById("obs-api-token-preview");
+      if (el) el.innerText = data.api_token;
+    }
+  } catch (e) {
+    alert("重置失败: " + e);
+  }
+}
+
 async function handleRotateApiToken() {
   if (!confirm("确定要重置 API Token 吗？旧 Token 将立即失效。")) return;
   try {
@@ -387,35 +478,74 @@ document.addEventListener("DOMContentLoaded", () => {
   loadScores();
 });
 
-// Tab Navigation
+// Tab Navigation (supports top-level tabs + dropdown sub-items)
+function closeAllNavDropdowns() {
+  document.querySelectorAll(".nav-dropdown.open").forEach((dd) => dd.classList.remove("open"));
+}
+
+function toggleNavDropdown(ddId, event) {
+  if (event) event.stopPropagation();
+  const target = document.getElementById(ddId);
+  if (!target) return;
+  const wasOpen = target.classList.contains("open");
+  closeAllNavDropdowns();
+  if (!wasOpen) target.classList.add("open");
+}
+
+function switchTab(tabId) {
+  const pane = document.getElementById(tabId);
+  if (!pane) return;
+
+  document.querySelectorAll(".nav-btn, .nav-dropdown-item").forEach((b) => b.classList.remove("active"));
+  document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
+  pane.classList.add("active");
+
+  const activeBtn = document.querySelector(`[data-tab="${tabId}"]`);
+  if (activeBtn) {
+    activeBtn.classList.add("active");
+    const parentDdId = activeBtn.getAttribute("data-parent-dd");
+    if (parentDdId) {
+      const toggleBtn = document.querySelector(`#${parentDdId} .nav-dropdown-toggle`);
+      if (toggleBtn) toggleBtn.classList.add("active");
+    }
+  }
+  closeAllNavDropdowns();
+
+  // Auto stop camera if switching away from scanner
+  if (tabId !== "tab-scanner" && typeof isLiveScanningActive !== "undefined" && isLiveScanningActive) {
+    stopLiveCamera();
+  }
+
+  if (tabId === "tab-obs-plugin") {
+    renderObsPluginTab();
+  }
+  if (tabId === "tab-dbr" && !currentDbrData) {
+    loadDbrTable();
+  }
+  if (tabId === "tab-dbm9" && !currentDbm9Data) {
+    loadDbm9Table();
+  }
+  if (tabId === "tab-dbm10" && !currentDbm10Data) {
+    loadDbm10Table();
+  }
+  if (tabId === "tab-library" && !isLibraryLoaded) {
+    isLibraryLoaded = true;
+    loadLibrary();
+  }
+}
+
 function setupTabs() {
-  document.querySelectorAll(".nav-btn").forEach(btn => {
+  document.querySelectorAll(".nav-btn[data-tab], .nav-dropdown-item[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
-      document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
-      btn.classList.add("active");
       const tabId = btn.getAttribute("data-tab");
-      document.getElementById(tabId).classList.add("active");
-
-      // Auto stop camera if switching away from scanner
-      if (tabId !== "tab-scanner" && typeof isLiveScanningActive !== "undefined" && isLiveScanningActive) {
-        stopLiveCamera();
-      }
-
-      if (tabId === "tab-dbr" && !currentDbrData) {
-        loadDbrTable();
-      }
-      if (tabId === "tab-dbm9" && !currentDbm9Data) {
-        loadDbm9Table();
-      }
-      if (tabId === "tab-dbm10" && !currentDbm10Data) {
-        loadDbm10Table();
-      }
-      if (tabId === "tab-library" && !isLibraryLoaded) {
-        isLibraryLoaded = true;
-        loadLibrary();
-      }
+      if (tabId) switchTab(tabId);
     });
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".nav-dropdown")) {
+      closeAllNavDropdowns();
+    }
   });
 }
 
@@ -3171,7 +3301,92 @@ function switchModalContext(targetContext) {
   }
 
   updateModalToggleButtons(targetContext);
+  applyModalAuthVisibility();
   loadChartVotesAndRender("modal-tier-vote-container", selectedModalChart.song_key, selectedModalChart.difficulty, targetContext);
+  loadChartLeaderboard(selectedModalChart.song_key, selectedModalChart.difficulty, targetContext);
+}
+
+function toggleManualLampDrawer() {
+  const drawer = document.getElementById("modal-manual-lamp-drawer");
+  const arrow = document.getElementById("modal-manual-lamp-arrow");
+  if (!drawer) return;
+  const opening = drawer.style.display === "none";
+  drawer.style.display = opening ? "block" : "none";
+  if (arrow) arrow.innerText = opening ? "▴" : "▾";
+}
+
+function applyModalAuthVisibility() {
+  const isGuest = !authUser && getCurrentUserId() === 0;
+  const editable = canEditCurrentProfile();
+
+  const lampBox = document.getElementById("modal-lamp-info-box");
+  const scoreBox = document.getElementById("modal-score-info-box");
+  if (lampBox) lampBox.style.display = isGuest ? "none" : "";
+  if (scoreBox) scoreBox.style.display = isGuest ? "none" : "";
+
+  const manualSection = document.getElementById("modal-manual-lamp-section");
+  const manualDrawer = document.getElementById("modal-manual-lamp-drawer");
+  const manualArrow = document.getElementById("modal-manual-lamp-arrow");
+  if (manualSection) {
+    manualSection.style.display = editable ? "block" : "none";
+  }
+  if (manualDrawer) manualDrawer.style.display = "none";
+  if (manualArrow) manualArrow.innerText = "▾";
+}
+
+async function loadChartLeaderboard(songKey, difficulty, battleType) {
+  const container = document.getElementById("modal-leaderboard-container");
+  const modeBadge = document.getElementById("modal-leaderboard-mode");
+  if (!container) return;
+  const bType = battleType === "DBM" ? "DBM" : "DBR";
+  if (modeBadge) modeBadge.innerText = bType;
+  container.innerHTML = `<div style="font-size: 0.82rem; color: var(--text-muted); padding: 0.5rem 0;">加载中...</div>`;
+
+  try {
+    const q = new URLSearchParams({ song_key: songKey, difficulty: difficulty || "ANOTHER", battle_type: bType });
+    const res = await fetch(`/api/chart-leaderboard?${q.toString()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const list = data.leaderboard || [];
+    if (!list.length) {
+      container.innerHTML = `<div style="font-size: 0.82rem; color: var(--text-muted); padding: 0.5rem 0;">暂无排行记录</div>`;
+      return;
+    }
+
+    const rowsHtml = list.map((row) => {
+      const exStr = row.ex_score != null
+        ? `<b style="color: var(--accent-cyan);">${row.ex_score}</b>${row.score_rate != null ? ` <span style="font-size:0.74rem; color:var(--text-muted);">(${row.score_rate}%)</span>` : ""}`
+        : `<span style="color: var(--text-muted);">-</span>`;
+      const lampBadge = `<span class="card-lamp-badge ${getLampPillClass(row.clear_lamp)}" style="font-size: 0.72rem; padding: 0.12rem 0.45rem;">${row.clear_lamp}</span>`;
+      const dateStr = row.updated_at ? String(row.updated_at).slice(0, 10) : "-";
+      return `
+        <tr style="border-bottom: 1px solid rgba(255,255,255,0.06);">
+          <td style="padding: 0.45rem 0.4rem; color: var(--text-muted); font-weight: 700; width: 28px;">#${row.rank}</td>
+          <td style="padding: 0.45rem 0.5rem; font-weight: 700; color: var(--text-primary);" data-no-i18n>${row.dj_name}</td>
+          <td style="padding: 0.45rem 0.5rem; white-space: nowrap;">${exStr}</td>
+          <td style="padding: 0.45rem 0.5rem; white-space: nowrap;">${lampBadge}</td>
+          <td style="padding: 0.45rem 0.5rem; font-size: 0.78rem; color: var(--text-secondary); white-space: nowrap;">${dateStr}</td>
+        </tr>
+      `;
+    }).join("");
+
+    container.innerHTML = `
+      <table style="width: 100%; border-collapse: collapse; font-size: 0.84rem;">
+        <thead>
+          <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-muted); font-size: 0.74rem; text-align: left;">
+            <th style="padding: 0.35rem 0.4rem;">#</th>
+            <th style="padding: 0.35rem 0.5rem;" data-no-i18n>DJ Name</th>
+            <th style="padding: 0.35rem 0.5rem;" data-no-i18n>EX Score</th>
+            <th style="padding: 0.35rem 0.5rem;" data-no-i18n>Clear Lamp</th>
+            <th style="padding: 0.35rem 0.5rem;" data-no-i18n>Update Date</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    `;
+  } catch (e) {
+    container.innerHTML = `<div style="font-size: 0.82rem; color: #ff6b6b; padding: 0.5rem 0;">排行榜加载失败</div>`;
+  }
 }
 
 function openDbrModal(chart, tier) {
@@ -3186,18 +3401,13 @@ function openDbrModal(chart, tier) {
   document.getElementById("modal-diff-level").innerText = `${chart.difficulty} ☆${chart.level}`;
   document.getElementById("modal-notes-count").innerText = `${chart.notes * 2} notes`;
 
-  const statusEl = document.getElementById("modal-scan-status");
-  if (statusEl) {
-    statusEl.style.display = "none";
-    statusEl.innerHTML = "";
-  }
-
   updateModalScoreDisplay(chart);
   updateModalToggleButtons("DBR");
+  applyModalAuthVisibility();
   document.getElementById("dbr-modal").style.display = "flex";
 
-  // Load Tier Voting & Comment Section
   loadChartVotesAndRender("modal-tier-vote-container", chart.song_key, chart.difficulty, "DBR");
+  loadChartLeaderboard(chart.song_key, chart.difficulty, "DBR");
 }
 
 function closeDbrModal(e) {
@@ -4044,10 +4254,11 @@ function openDbmModal(chart, tier) {
 
   updateModalScoreDisplay(chart);
   updateModalToggleButtons("DBM");
+  applyModalAuthVisibility();
   document.getElementById("dbr-modal").style.display = "flex";
 
-  // Load Tier Voting & Comment Section
   loadChartVotesAndRender("modal-tier-vote-container", chart.song_key, chart.difficulty, "DBM");
+  loadChartLeaderboard(chart.song_key, chart.difficulty, "DBM");
 }
 
 // ==============================================================

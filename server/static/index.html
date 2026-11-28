@@ -3,43 +3,130 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>IIDX BATTLE SCORE SCANNER | DBM / DBR 成绩识别存分看板</title>
-  <link rel="stylesheet" href="/styles.css?v=20261121_bingo">
+  <title>IIDXDOG — Beatmania Battle Tracker</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='88'>🐾</text></svg>">
+  <link rel="stylesheet" href="/styles.css?v=20261128_nav_v2">
 </head>
 <body>
   <!-- Header -->
   <header>
     <div class="header-main-row">
-      <div class="logo">
-        <span>beatmania IIDX</span>
-        <span class="logo-badge" style="background: linear-gradient(135deg, #ff007f, #ffd700);">BATTLE</span>
+      <div class="logo" data-no-i18n style="display: inline-flex; flex-direction: column; align-items: center; text-align: center; line-height: 1; user-select: none;">
+        <div style="display: inline-flex; align-items: baseline; font-weight: 900; font-size: 1.9rem; letter-spacing: 3px; padding-left: 3px;">
+          <span style="color: #f8fafc; font-style: italic;">IIDX</span><span style="font-style: normal; font-family: ui-rounded, 'SF Pro Rounded', 'Nunito', 'Arial Rounded MT Bold', sans-serif; color: #fcd34d; text-shadow: 0 0 6px rgba(251,191,36,0.75), 0 0 14px rgba(245,158,11,0.45), 0 1px 0 #d97706; margin-left: 5px; display: inline-flex; align-items: center;"><span>D</span><span style="position: relative; display: inline-flex; align-items: center; justify-content: center; letter-spacing: 0; margin-right: 3px;">O<span style="position: absolute; font-size: 0.54rem; line-height: 1; transform: translateY(0.5px); filter: drop-shadow(0 0 2px rgba(120,53,15,0.6)); pointer-events: none;">🐾</span></span><span>G</span></span>
+        </div>
+        <div style="font-size: 0.62rem; font-weight: 600; letter-spacing: 0.5px; color: #94a3b8; margin-top: 0.26rem; white-space: nowrap;">
+          Beatmania Battle Tracker
+        </div>
       </div>
       <div class="header-user-area" style="display: flex; align-items: center; gap: 0.45rem;">
+        <select id="lang-switcher" onchange="setSiteLanguage(this.value)" data-no-i18n aria-label="Language" style="background: rgba(15,23,42,0.85); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 999px; padding: 0.34rem 0.65rem; font-size: 0.78rem; font-weight: 700; cursor: pointer; outline: none;">
+          <option value="zh">中文</option>
+          <option value="ja">日本語</option>
+          <option value="en">EN</option>
+        </select>
         <button class="user-pill-btn" onclick="openUserModal('players')" id="btn-current-user" title="切换查看的玩家主页">
-          <span class="user-pill-icon">👀</span>
           <span class="user-pill-name" id="display-user-name">AdminDog</span>
           <span class="user-pill-arrow">▾</span>
         </button>
         <button class="user-pill-btn" onclick="openUserModal('auth')" id="btn-auth-status" title="登录 / 注册 / 账号设置" style="border-color: rgba(255, 215, 0, 0.45);">
-          <span id="auth-status-text">🔐 登录</span>
+          <span id="auth-status-text">登录</span>
         </button>
       </div>
     </div>
     <nav class="nav-scroll-bar">
-      <button class="nav-btn active" data-tab="tab-dashboard">📊 成绩看板</button>
-      <button class="nav-btn" data-tab="tab-dbr">📈 DBR 难度表</button>
-      <button class="nav-btn" data-tab="tab-dbm9">🪞 DBM ☆9</button>
-      <button class="nav-btn" data-tab="tab-dbm10">🪞 DBM ☆10</button>
-      <button class="nav-btn" data-tab="tab-scanner">📸 拍照存分</button>
-      <button class="nav-btn" data-tab="tab-vod-scanner">📺 录播切片存分</button>
-      <button class="nav-btn" data-tab="tab-library">🎵 全量曲库</button>
-      <button class="nav-btn" data-tab="tab-mobile">📱 手机说明</button>
+      <button class="nav-btn active" data-tab="tab-home">Home</button>
+
+      <div class="nav-dropdown" id="nav-dd-dash">
+        <button class="nav-btn nav-dropdown-toggle" type="button" onclick="toggleNavDropdown('nav-dd-dash', event)">
+          Dashboard <span style="font-size:0.72rem; margin-left:0.2rem;">▾</span>
+        </button>
+        <div class="nav-dropdown-menu">
+          <button class="nav-dropdown-item" data-tab="tab-dashboard-overview" data-parent-dd="nav-dd-dash">Overview</button>
+          <button class="nav-dropdown-item" data-tab="tab-dashboard" data-parent-dd="nav-dd-dash">Records</button>
+        </div>
+      </div>
+
+      <div class="nav-dropdown" id="nav-dd-tier">
+        <button class="nav-btn nav-dropdown-toggle" type="button" onclick="toggleNavDropdown('nav-dd-tier', event)">
+          Tier List <span style="font-size:0.72rem; margin-left:0.2rem;">▾</span>
+        </button>
+        <div class="nav-dropdown-menu">
+          <button class="nav-dropdown-item" data-tab="tab-dbr" data-parent-dd="nav-dd-tier">DBR 难度表</button>
+          <button class="nav-dropdown-item" data-tab="tab-dbm9" data-parent-dd="nav-dd-tier">DBM ☆9</button>
+          <button class="nav-dropdown-item" data-tab="tab-dbm10" data-parent-dd="nav-dd-tier">DBM ☆10</button>
+        </div>
+      </div>
+
+      <div class="nav-dropdown" id="nav-dd-data">
+        <button class="nav-btn nav-dropdown-toggle" type="button" onclick="toggleNavDropdown('nav-dd-data', event)">
+          Data <span style="font-size:0.72rem; margin-left:0.2rem;">▾</span>
+        </button>
+        <div class="nav-dropdown-menu">
+          <button class="nav-dropdown-item" data-tab="tab-scanner" data-parent-dd="nav-dd-data">拍照存分</button>
+          <button class="nav-dropdown-item" data-tab="tab-obs-plugin" data-parent-dd="nav-dd-data">OBS 插件推分</button>
+        </div>
+      </div>
+
+      <button class="nav-btn" data-tab="tab-about">About</button>
     </nav>
   </header>
 
   <main>
-    <!-- TAB 1: DASHBOARD -->
-    <section id="tab-dashboard" class="tab-pane active">
+    <!-- TAB 0: HOME -->
+    <section id="tab-home" class="tab-pane active">
+      <div class="home-hero-card">
+        <div style="display:inline-block; font-size:0.72rem; font-weight:800; letter-spacing:1.4px; color:#fcd34d; background:rgba(251,191,36,0.12); border:1px solid rgba(251,191,36,0.35); padding:0.22rem 0.65rem; border-radius:999px; margin-bottom:0.85rem;">
+          BEATMANIA IIDX BATTLE COMMUNITY TRACKER
+        </div>
+        <h1 style="font-size: 1.75rem; font-weight: 900; color: #f8fafc; margin: 0 0 0.65rem 0; line-height: 1.25;">
+          欢迎来到 IIDXDOG — DBR / DBM 专属成绩与灯表站
+        </h1>
+        <p style="color: var(--text-secondary); font-size: 0.95rem; line-height: 1.7; max-width: 720px; margin: 0 0 1.25rem 0;">
+          专为 beatmania IIDX <strong>BATTLE 模式（DBR / DBM）</strong>打造的成绩追踪与难易度表平台。支持手机/电脑浏览器本地识别实拍结算图、直播流自动推分、真实血条灯（E-CLEAR / H-CLEAR / EXH-CLEAR）判定、社区定级投票与多玩家公开围观。
+        </p>
+        <div style="display: flex; flex-wrap: wrap; gap: 0.65rem;">
+          <button class="btn-primary" onclick="switchTab('tab-dbr')" style="padding: 0.65rem 1.2rem;">浏览 DBR 难度表</button>
+          <button class="btn-secondary" onclick="switchTab('tab-dashboard')" style="padding: 0.65rem 1.15rem;">进入成绩看板</button>
+          <button class="btn-secondary" onclick="switchTab('tab-scanner')" style="padding: 0.65rem 1.15rem;">拍照本地存分</button>
+          <button class="btn-secondary" onclick="openUserModal('register')" style="padding: 0.65rem 1.15rem; border-color: rgba(252,211,77,0.45); color: #fcd34d;">注册 / 认领账号</button>
+        </div>
+      </div>
+
+      <div class="home-feature-grid">
+        <div class="home-feature-card" onclick="switchTab('tab-dbr')">
+          <h3 style="margin: 0 0 0.45rem 0; font-size: 1.02rem; color: var(--accent-cyan);">DBR & DBM 难易度表</h3>
+          <p style="margin: 0; font-size: 0.84rem; color: var(--text-secondary); line-height: 1.55;">
+            收录完整 DBR（入门至外星人篇）、DBM ☆9 与 DBM ☆10 难易度表，支持手动点灯、筛选统计、定级投票与 Bingo 导出。
+          </p>
+        </div>
+
+        <div class="home-feature-card" onclick="switchTab('tab-scanner')">
+          <h3 style="margin: 0 0 0.45rem 0; font-size: 1.02rem; color: var(--accent-cyan);">设备本地极速识图</h3>
+          <p style="margin: 0; font-size: 0.84rem; color: var(--text-secondary); line-height: 1.55;">
+            直接在你的 iPhone / Android / 电脑浏览器本地解析 EX 分数、判定、FAST/SLOW、CB 与真实血条灯，只传轻量 JSON 上云。
+          </p>
+        </div>
+
+        <div class="home-feature-card" onclick="switchTab('tab-dashboard')">
+          <h3 style="margin: 0 0 0.45rem 0; font-size: 1.02rem; color: var(--accent-cyan);">多玩家公开围观</h3>
+          <p style="margin: 0; font-size: 0.84rem; color: var(--text-secondary); line-height: 1.55;">
+            无需登录即可切换围观任意玩家的 DBR/DBM 成绩与灯表；登录自己账号即可编辑成绩、参与投票与获取个人 API Token。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 1A: DASHBOARD OVERVIEW -->
+    <section id="tab-dashboard-overview" class="tab-pane">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.6rem;">
+        <h2 style="margin: 0;">Dashboard Overview</h2>
+        <div style="display: flex; gap: 0.5rem;">
+          <button class="btn-secondary" onclick="loadScores()">刷新统计</button>
+          <button class="btn-primary" onclick="switchTab('tab-dashboard')">查看存分记录</button>
+        </div>
+      </div>
+
       <!-- Battle Summary Stats -->
       <div class="stats-grid">
         <div class="stat-card">
@@ -55,15 +142,15 @@
           <div class="stat-value" id="stat-dbr" style="color: #00e5ff;">0</div>
         </div>
         <div class="stat-card" style="border-left: 4px solid var(--accent-cyan);">
-          <div class="stat-title" style="color: var(--accent-cyan);">📷 照片实录 (有分有图)</div>
+          <div class="stat-title" style="color: var(--accent-cyan);">照片实录 (有分有图)</div>
           <div class="stat-value" id="stat-photo-scores" style="color: var(--accent-cyan);">0</div>
         </div>
         <div class="stat-card" style="border-left: 4px solid #a855f7;">
-          <div class="stat-title" style="color: #a855f7;">🎥 直播识别 (实机流)</div>
+          <div class="stat-title" style="color: #a855f7;">直播识别 (实机流)</div>
           <div class="stat-value" id="stat-streaming-scores" style="color: #a855f7;">0</div>
         </div>
         <div class="stat-card" style="border-left: 4px solid #ffb300;">
-          <div class="stat-title" style="color: #ffb300;">⚡ 手动点灯 (仅灯种)</div>
+          <div class="stat-title" style="color: #ffb300;">手动点灯 (仅灯种)</div>
           <div class="stat-value" id="stat-manual-lamps" style="color: #ffb300;">0</div>
         </div>
         <div class="stat-card hard">
@@ -79,7 +166,10 @@
           <div class="stat-value" id="stat-assist">0</div>
         </div>
       </div>
+    </section>
 
+    <!-- TAB 1B: DASHBOARD RECORDS -->
+    <section id="tab-dashboard" class="tab-pane">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.8rem;">
         <div style="display: flex; gap: 0.8rem; align-items: center; flex-wrap: wrap;">
           <h2>Battle 存分记录</h2>
@@ -92,12 +182,12 @@
           <div style="display: flex; gap: 0.35rem; align-items: center; margin-left: 0.5rem;">
             <span style="font-size: 0.8rem; color: var(--text-muted); margin-right: 0.2rem;">来源区分:</span>
             <button class="btn-secondary active" id="filter-source-all" onclick="filterScoreSource('')">全部</button>
-            <button class="btn-secondary" id="filter-source-photo" onclick="filterScoreSource('photo')">📷 照片实录</button>
-            <button class="btn-secondary" id="filter-source-streaming" onclick="filterScoreSource('streaming')">🎥 直播流识别</button>
-            <button class="btn-secondary" id="filter-source-manual" onclick="filterScoreSource('manual')">⚡ 手动点灯</button>
+            <button class="btn-secondary" id="filter-source-photo" onclick="filterScoreSource('photo')">照片实录</button>
+            <button class="btn-secondary" id="filter-source-streaming" onclick="filterScoreSource('streaming')">直播流识别</button>
+            <button class="btn-secondary" id="filter-source-manual" onclick="filterScoreSource('manual')">手动点灯</button>
           </div>
         </div>
-        <button class="btn-secondary" onclick="loadScores()">🔄 刷新列表</button>
+        <button class="btn-secondary" onclick="loadScores()">刷新列表</button>
       </div>
 
       <div class="data-table-wrapper">
@@ -684,62 +774,76 @@
       </div>
     </section>
 
-    <!-- TAB: VOD / LIVESTREAM SCANNER -->
-    <section id="tab-vod-scanner" class="tab-pane">
-      <div class="card" style="margin-bottom: 1.5rem;">
-        <h2 style="font-size: 1.25rem; font-weight: 800; color: #fff; margin-bottom: 0.6rem; display: flex; align-items: center; gap: 0.5rem;">
-          <span>📺</span> 录播 / 直播结算画面切片存分
-        </h2>
-        <p style="color: var(--text-secondary); font-size: 0.9rem; line-height: 1.6; margin-bottom: 1.2rem;">
-          输入 YouTube 录播直播归档链接或视频地址，指定起止时间戳（如 <code>09:43:27</code> 到 <code>10:36:13</code>），系统将通过并发流切片分析与 Vision 神经网络 OCR 自动抓取期间每一首曲目的结算画面并批量入库。
+    <!-- TAB: OBS STUDIO AUTO-PUSHER PLUGIN DOWNLOAD & GUIDE -->
+    <section id="tab-obs-plugin" class="tab-pane">
+      <div class="result-card" style="max-width: 860px; margin: 0 auto;">
+        <h2 style="margin-bottom: 0.55rem;">OBS 插件自动推分 (Local OBS Auto-Pusher)</h2>
+        <p style="color: var(--text-secondary); font-size: 0.9rem; line-height: 1.7; margin-bottom: 1.25rem;">
+          在你的本机电脑上运行此单文件 Python 插件，通过 <strong>OBS Studio 内置 WebSocket</strong> 直接读取 1080p 采集卡/游戏画面，在本机完成 7 段数码管 + 血条 + OCR 识别（macOS 自动使用 Apple Vision，Windows/Linux 自动使用 RapidOCR），每首 BATTLE（DBR / DBM）结算后自动携带个人 Token 推送到 <strong>iidx.dog</strong>，云端零算力压力。
         </p>
-        
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; margin-bottom: 1.2rem;">
-          <div>
-            <label style="display: block; font-size: 0.82rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 0.4rem;">视频链接 (YouTube / VOD URL)</label>
-            <input type="text" id="vod-input-url" class="search-input" style="width: 100%; box-sizing: border-box;" placeholder="https://www.youtube.com/watch?v=..." value="https://www.youtube.com/watch?v=209woj_Kmh0">
+
+        <!-- Personalized Download Card -->
+        <div style="padding: 1.15rem 1.25rem; border-radius: 12px; background: rgba(0,229,255,0.06); border: 1px solid rgba(0,229,255,0.28); margin-bottom: 1.35rem;">
+          <!-- Logged Out Notice -->
+          <div id="obs-plugin-guest-box">
+            <div style="font-weight: 700; color: #f8fafc; margin-bottom: 0.45rem;">登录后可一键下载已预填个人 Token 的专属插件</div>
+            <p style="font-size: 0.84rem; color: var(--text-secondary); margin: 0 0 0.85rem 0;">
+              下载的脚本会自动写入你的 <code>DJ Name</code>、<code>User ID</code> 与专属 <code>API Token</code>，下载即用无需手动改配置。
+            </p>
+            <button class="btn-primary" onclick="openUserModal('auth')" style="padding: 0.6rem 1.2rem;">登录 / 注册账号</button>
           </div>
-          <div style="display: flex; gap: 0.8rem;">
-            <div style="flex: 1;">
-              <label style="display: block; font-size: 0.82rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 0.4rem;">开始时间戳 (HH:MM:SS)</label>
-              <input type="text" id="vod-input-start" class="search-input" style="width: 100%; box-sizing: border-box;" placeholder="09:43:27" value="09:43:27">
+
+          <!-- Logged In Download Controls -->
+          <div id="obs-plugin-user-box" style="display: none;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.8rem; margin-bottom: 0.85rem;">
+              <div>
+                <div style="font-weight: 800; font-size: 1rem; color: var(--accent-cyan);">
+                  专属插件已就绪 · DJ <span id="obs-dj-name" data-no-i18n>-</span> (ID: <span id="obs-user-id" data-no-i18n>-</span>)
+                </div>
+                <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.2rem;">
+                  脚本已内置你的个人识别 Token，请勿将下载后的文件公开分享给他人。
+                </div>
+              </div>
+              <button class="btn-primary" onclick="downloadObsPlugin()" style="padding: 0.65rem 1.25rem; font-weight: 800;">
+                下载专属 OBS 插件 (.py)
+              </button>
             </div>
-            <div style="flex: 1;">
-              <label style="display: block; font-size: 0.82rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 0.4rem;">结束时间戳 (HH:MM:SS)</label>
-              <input type="text" id="vod-input-end" class="search-input" style="width: 100%; box-sizing: border-box;" placeholder="10:36:13" value="10:36:13">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; flex-wrap: wrap; padding: 0.6rem 0.75rem; border-radius: 8px; background: rgba(0,0,0,0.28); border: 1px solid var(--border-color);">
+              <code id="obs-api-token-preview" style="font-size: 0.76rem; color: #fcd34d; word-break: break-all;">API Token: 点击右侧查看或重置</code>
+              <div style="display: flex; gap: 0.4rem;">
+                <button class="btn-secondary" onclick="loadObsTabToken()" style="font-size: 0.75rem; padding: 0.28rem 0.6rem;">查看 / 复制 Token</button>
+                <button class="btn-secondary" onclick="rotateObsTabToken()" style="font-size: 0.75rem; padding: 0.28rem 0.6rem;">重置 Token</button>
+              </div>
             </div>
           </div>
         </div>
 
-        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem;">
-          <label style="display: flex; align-items: center; gap: 0.5rem; font-size: 0.88rem; color: #fff; cursor: pointer;">
-            <input type="checkbox" id="vod-auto-save" checked style="accent-color: var(--accent-gold); width: 16px; height: 16px;">
-            自动存入当前用户 (MAIN) 的 Battle 成绩库
-          </label>
-          <button id="btn-start-vod-scan" class="btn-primary" style="padding: 0.75rem 1.6rem; font-size: 0.95rem; font-weight: 800; display: flex; align-items: center; gap: 0.5rem;">
-            <span>🚀</span> 开始解析录播结算画面
-          </button>
-        </div>
-      </div>
+        <!-- 3-Step Usage Guide -->
+        <h3 style="font-size: 1rem; color: #f8fafc; margin: 0 0 0.75rem 0;">使用指南（3 步上手）</h3>
+        <div style="display: grid; gap: 0.85rem;">
+          <div style="padding: 0.9rem 1.1rem; border-radius: 10px; background: rgba(255,255,255,0.025); border: 1px solid var(--border-color);">
+            <div style="font-weight: 700; color: var(--accent-cyan); margin-bottom: 0.35rem;">第 1 步：在 OBS Studio 开启内置 WebSocket</div>
+            <p style="margin: 0; font-size: 0.85rem; color: var(--text-secondary); line-height: 1.65;">
+              打开 OBS Studio（28 及以上版本已内置，无需额外装扩展）→ 顶部菜单 <strong>工具 (Tools) → WebSocket 服务器设置 (WebSocket Server Settings)</strong> → 勾选 <strong>启用 WebSocket 服务器</strong>（默认端口 <code>4455</code>）。
+            </p>
+          </div>
 
-      <!-- Live Scan Progress Card -->
-      <div id="vod-progress-card" class="card" style="display: none; margin-bottom: 1.5rem; border-color: var(--accent-cyan);">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.6rem;">
-          <span id="vod-progress-msg" style="font-weight: 700; color: var(--accent-cyan); font-size: 0.95rem;">正在准备扫描...</span>
-          <span id="vod-progress-percent" style="font-weight: 800; color: #fff; font-size: 1.1rem;">0%</span>
-        </div>
-        <div style="width: 100%; height: 8px; background: rgba(255,255,255,0.08); border-radius: 4px; overflow: hidden; margin-bottom: 0.8rem;">
-          <div id="vod-progress-bar" style="width: 0%; height: 100%; background: linear-gradient(90deg, var(--accent-cyan), #00e676); transition: width 0.3s ease;"></div>
-        </div>
-      </div>
+          <div style="padding: 0.9rem 1.1rem; border-radius: 10px; background: rgba(255,255,255,0.025); border: 1px solid var(--border-color);">
+            <div style="font-weight: 700; color: var(--accent-cyan); margin-bottom: 0.35rem;">第 2 步：安装 Python 依赖（仅首次需要）</div>
+            <pre style="margin: 0.4rem 0 0 0; padding: 0.7rem 0.85rem; border-radius: 8px; background: rgba(0,0,0,0.45); color: #e2e8f0; font-size: 0.8rem; overflow-x: auto;"><code>pip install obsws-python opencv-python numpy rapidocr-onnxruntime</code></pre>
+            <p style="margin: 0.45rem 0 0 0; font-size: 0.78rem; color: var(--text-muted);">
+              macOS 用户若已安装 <code>pyobjc-framework-Vision</code>，脚本会自动优先调用系统原生 Apple Vision 神经引擎。
+            </p>
+          </div>
 
-      <!-- Results Grid -->
-      <div id="vod-results-container">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
-          <h3 id="vod-results-title" style="font-size: 1.1rem; color: #fff; margin: 0;">已识别结算成绩 (0 首)</h3>
-          <button id="btn-save-all-vod" class="btn-secondary" style="display: none;">💾 全部保存至成绩库</button>
+          <div style="padding: 0.9rem 1.1rem; border-radius: 10px; background: rgba(255,255,255,0.025); border: 1px solid var(--border-color);">
+            <div style="font-weight: 700; color: var(--accent-cyan); margin-bottom: 0.35rem;">第 3 步：运行插件，打歌结算自动上云</div>
+            <pre style="margin: 0.4rem 0 0 0; padding: 0.7rem 0.85rem; border-radius: 8px; background: rgba(0,0,0,0.45); color: #e2e8f0; font-size: 0.8rem; overflow-x: auto;"><code>python3 iidx_dog_obs_pusher_*.py</code></pre>
+            <p style="margin: 0.45rem 0 0 0; font-size: 0.82rem; color: var(--text-secondary); line-height: 1.6;">
+              可选参数：<code>--source "采集卡源名称"</code>（不填默认截取当前主场景）、<code>--password "OBS密码"</code>、<code>--port 4455</code>、<code>--interval 1.5</code>。首次运行会自动从 iidx.dog 缓存曲库，之后每首 DBR/DBM 结算都会在 1~2 秒内自动入库并更新灯表。
+            </p>
+          </div>
         </div>
-        <div id="vod-results-list" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1rem;"></div>
       </div>
     </section>
 
@@ -808,31 +912,36 @@
       </div>
     </section>
 
-    <!-- TAB 4: MOBILE APP INFO -->
-    <section id="tab-mobile" class="tab-pane">
-      <div class="result-card" style="max-width: 800px; margin: 0 auto;">
-        <h2>📱 手机移动端 (iOS & Android) 说明与接入</h2>
-        <p style="color: var(--text-secondary); margin: 0.8rem 0 1.5rem 0; line-height: 1.6;">
-          本项目配套跨平台移动端应用（工程 <code>mobile/</code> 目录），已针对 <b>Battle (DBM / DBR) 模式与免盘血线识别</b> 进行了专项算法升级。
+    <!-- TAB: ABOUT -->
+    <section id="tab-about" class="tab-pane">
+      <div class="result-card" style="max-width: 820px; margin: 0 auto;">
+        <h2 style="margin-bottom: 0.8rem;">关于 IIDXDOG</h2>
+        <p style="color: var(--text-secondary); line-height: 1.75; margin-bottom: 1.2rem;">
+          <strong>IIDXDOG</strong> 是一个面向 <strong>beatmania IIDX BATTLE（DBR / DBM）</strong> 玩家的开源成绩记录与难易度表平台，致力于解决街机 BATTLE 模式不保存官方成绩、开启 A-SCR 免盘后结算统一显示 A-CLEAR 等痛点。
         </p>
 
-        <div style="background-color: rgba(0, 0, 0, 0.3); border-radius: 8px; padding: 1.2rem; margin-bottom: 1.5rem;">
-          <h3 style="color: var(--accent-cyan); margin-bottom: 0.6rem;">✨ Battle 专项识别特性</h3>
-          <ul style="padding-left: 1.5rem; line-height: 1.8; color: var(--text-primary);">
-            <li><b>自动过滤非 Battle 图</b>：相册全量扫库时自动忽略普通单双刷图，只收录 BATTLE 模式成绩。</li>
-            <li><b>精准识别 DBM (右M / 左M) 与 DBR</b>：自动区分 <code>OFF/MIR</code>、<code>MIR/OFF</code>、<code>RAN/RAN</code>。</li>
-            <li><b>真·通关灯智能研判</b>：即使开启 A-SCR（免盘）导致机台强制显示 A-CLEAR，App 也会结合血线图自动判断是否达到 <b>真实 H-CLEAR</b> 或 <b>等价 E-CLEAR</b>！</li>
-          </ul>
-        </div>
+        <div style="display: grid; gap: 1rem; margin-bottom: 0.4rem;">
+          <div style="padding: 1rem 1.15rem; border-radius: 10px; background: rgba(0,229,255,0.06); border: 1px solid rgba(0,229,255,0.22);">
+            <h3 style="color: var(--accent-cyan); margin: 0 0 0.45rem 0; font-size: 0.98rem;">真实通关灯（True Clear Lamp）判定规则</h3>
+            <p style="margin: 0; font-size: 0.86rem; color: var(--text-secondary); line-height: 1.65;">
+              IIDX BATTLE 模式下若开启 <code>A-SCR</code>（免盘），街机结算画面的文字灯会固定显示为 <code>A-CLEAR</code>。本站通过识别血条颜色与结尾血量，自动还原你的真实通关灯（绿血 ≥80% → <code>E-CLEAR</code>，红血存活 → <code>H-CLEAR</code>，黄血存活 → <code>EXH-CLEAR</code>），同一谱面永远保留最高 EX 分数明细与最高通关灯。
+            </p>
+          </div>
 
-        <div style="background-color: rgba(0, 0, 0, 0.3); border-radius: 8px; padding: 1.2rem;">
-          <h3 style="color: var(--accent-gold); margin-bottom: 0.6rem;">🔗 同步 API 接口地址</h3>
-          <p style="font-size: 0.9rem; color: var(--text-secondary); margin-bottom: 0.8rem;">
-            手机端填入此地址实现双向数据同步：
-          </p>
-          <code style="display: block; background: #000; padding: 0.8rem; border-radius: 6px; color: var(--accent-cyan); font-size: 1rem;">
-            http://&lt;你的电脑局域网IP&gt;:8080/api
-          </code>
+          <div style="padding: 1rem 1.15rem; border-radius: 10px; background: rgba(251,191,36,0.06); border: 1px solid rgba(251,191,36,0.22);">
+            <h3 style="color: #fcd34d; margin: 0 0 0.45rem 0; font-size: 0.98rem;">隐私与本地优先设计</h3>
+            <p style="margin: 0; font-size: 0.86rem; color: var(--text-secondary); line-height: 1.65;">
+              网页拍照存分默认完全在你的手机/电脑浏览器本地运行 OCR 与点阵数字解码，确认保存后仅同步成绩字段到云端；每个登录用户还可以在账号中心获取个人 <code>API Token</code>，接入本地直播监听脚本自动推送每首结算成绩。
+            </p>
+          </div>
+
+          <div style="padding: 1rem 1.15rem; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border-color);">
+            <h3 style="color: #f8fafc; margin: 0 0 0.45rem 0; font-size: 0.98rem;">开源与反馈</h3>
+            <p style="margin: 0; font-size: 0.86rem; color: var(--text-secondary); line-height: 1.65;">
+              项目代码已在 GitHub 开源，欢迎提交 Issue、翻译润色（<code>locales/ja.json</code>、<code>en.json</code>）或功能建议：<br>
+              <a href="https://github.com/wangzyw/db-score-tracker" target="_blank" rel="noopener" style="color: var(--accent-cyan); font-weight: 700;">https://github.com/wangzyw/db-score-tracker</a>
+            </p>
+          </div>
         </div>
       </div>
     </section>
@@ -868,72 +977,61 @@
             <span class="info-label">总音符</span>
             <span class="info-val" id="modal-notes-count">2000 notes</span>
           </div>
-          <div class="modal-info-box">
+          <div class="modal-info-box" id="modal-lamp-info-box">
             <span class="info-label">当前 DBR 点灯状态</span>
             <span class="info-val" id="modal-current-lamp"><span class="lamp-pill noplay">NO PLAY</span></span>
           </div>
-          <div class="modal-info-box" style="grid-column: span 2;">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <span class="info-label">成绩与分数记录 (仅靠照片实录)</span>
-              <span id="modal-source-pill"></span>
+          <div class="modal-info-box" id="modal-score-info-box" style="grid-column: span 2;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.4rem;">
+              <span class="info-label">个人成绩记录</span>
+              <div style="display: flex; align-items: center; gap: 0.4rem;">
+                <span id="modal-source-pill"></span>
+                <button id="modal-view-photo-btn" class="btn-secondary modal-small-btn" style="display: none;" onclick="viewCurrentModalPhoto()">
+                  查看原图
+                </button>
+              </div>
             </div>
             <div id="modal-current-score" style="margin-top: 0.2rem; font-size: 1.05rem;">-</div>
             <div id="modal-source-desc" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.2rem;"></div>
           </div>
         </div>
 
-        <!-- Direct Score Scanning Section in Modal -->
-        <div class="modal-scan-box" id="modal-scan-box">
-          <div class="modal-scan-header">
-            <span style="font-weight: 700; font-size: 0.85rem; color: var(--accent-cyan); display: flex; align-items: center; gap: 0.35rem;">
-              <span>📷 拍照识别 / 扫图存分</span>
-              <span style="font-size: 0.72rem; color: var(--text-muted); font-weight: normal;">(支持截图粘贴 Ctrl+V / 拖拽)</span>
-            </span>
-            <button id="modal-view-photo-btn" class="btn-secondary modal-small-btn" style="display: none;" onclick="viewCurrentModalPhoto()">
-              🔍 查看已有原图
-            </button>
-          </div>
-
-          <input type="file" id="modal-camera-input" accept="image/*" capture="environment" style="display: none;" onchange="if(this.files &amp;&amp; this.files[0]) handleModalScanFile(this.files[0])">
-          <input type="file" id="modal-file-input" accept="image/*" style="display: none;" onchange="if(this.files &amp;&amp; this.files[0]) handleModalScanFile(this.files[0])">
-
-          <div class="modal-scan-actions">
-            <button type="button" class="btn-primary modal-scan-btn" onclick="document.getElementById('modal-camera-input').click()">
-              📸 拍照扫分
-            </button>
-            <button type="button" class="btn-secondary modal-scan-btn" onclick="document.getElementById('modal-file-input').click()">
-              🖼️ 选图识别
-            </button>
-            <button type="button" class="btn-secondary modal-scan-btn" onclick="startLiveScanFromModal()" title="全屏摄像头实时对准扫屏">
-              📹 实时扫屏
-            </button>
-          </div>
-          <p style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.35rem;">
-            图片只在当前设备本地识别；确认后仅同步成绩字段。
-          </p>
-
-          <div id="modal-scan-status" style="display: none;"></div>
-        </div>
-
-        <div style="margin-top: 1.3rem;">
-          <h4 style="margin-bottom: 0.6rem; color: var(--text-primary); display: flex; align-items: center; justify-content: space-between;">
-            <span>⚡ 手动点灯 (点击即修改通关状态)</span>
-            <span style="font-size: 0.75rem; color: var(--text-muted); font-weight: normal;">无需输入分数 · 分数只靠照片识别记录</span>
-          </h4>
-          <div class="quick-lamp-grid">
-            <button class="btn-lamp-opt fc" onclick="setQuickLamp('FC')">🌈 FULL COMBO</button>
-            <button class="btn-lamp-opt exh" onclick="setQuickLamp('EXH')">🟡 EX-HARD</button>
-            <button class="btn-lamp-opt hard" onclick="setQuickLamp('H-CLEAR')">🔴 HARD CLEAR</button>
-            <button class="btn-lamp-opt clear" onclick="setQuickLamp('CLEAR')">🔵 CLEAR</button>
-            <button class="btn-lamp-opt easy" onclick="setQuickLamp('E-CLEAR')">🟢 EASY CLEAR</button>
-            <button class="btn-lamp-opt assist" onclick="setQuickLamp('A-CLEAR')">🟣 ASSIST CLEAR</button>
-            <button class="btn-lamp-opt failed" onclick="setQuickLamp('FAILED')">⚫ FAILED</button>
-            <button class="btn-lamp-opt noplay" onclick="setQuickLamp('NO_PLAY')">⚪ 清除成绩 (NO PLAY)</button>
+        <!-- Collapsible Manual Lamp Update (Only shown to logged-in owner/admin) -->
+        <div id="modal-manual-lamp-section" style="margin-top: 1.1rem; display: none;">
+          <button type="button" id="modal-manual-lamp-toggle" class="btn-secondary" onclick="toggleManualLampDrawer()" style="width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 0.6rem 0.85rem; font-weight: 700;">
+            <span>手动存分 / 修改通关灯</span>
+            <span id="modal-manual-lamp-arrow" style="font-size: 0.8rem;">▾</span>
+          </button>
+          <div id="modal-manual-lamp-drawer" style="display: none; margin-top: 0.75rem; padding: 0.8rem; border-radius: 10px; background: rgba(255,255,255,0.025); border: 1px solid var(--border-color);">
+            <div style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.6rem;">
+              点击下方灯况即可更新通关状态（不会覆盖已有 EX 分数）
+            </div>
+            <div class="quick-lamp-grid">
+              <button class="btn-lamp-opt fc" onclick="setQuickLamp('FC')">FULL COMBO</button>
+              <button class="btn-lamp-opt exh" onclick="setQuickLamp('EXH')">EX-HARD</button>
+              <button class="btn-lamp-opt hard" onclick="setQuickLamp('H-CLEAR')">HARD CLEAR</button>
+              <button class="btn-lamp-opt clear" onclick="setQuickLamp('CLEAR')">CLEAR</button>
+              <button class="btn-lamp-opt easy" onclick="setQuickLamp('E-CLEAR')">EASY CLEAR</button>
+              <button class="btn-lamp-opt assist" onclick="setQuickLamp('A-CLEAR')">ASSIST CLEAR</button>
+              <button class="btn-lamp-opt failed" onclick="setQuickLamp('FAILED')">FAILED</button>
+              <button class="btn-lamp-opt noplay" onclick="setQuickLamp('NO_PLAY')">清除成绩 (NO PLAY)</button>
+            </div>
           </div>
         </div>
 
         <!-- Tier Voting & Comment Section inside Modal -->
         <div id="modal-tier-vote-container" class="tier-vote-container"></div>
+
+        <!-- Public Per-Chart Leaderboard (Visible to Guests & Logged-in Users) -->
+        <div id="modal-leaderboard-section" style="margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border-color);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.6rem;">
+            <h4 style="margin: 0; font-size: 0.92rem; color: var(--text-primary);">谱面排行榜 (Leaderboard)</h4>
+            <span id="modal-leaderboard-mode" style="font-size: 0.74rem; color: var(--text-muted);">DBR</span>
+          </div>
+          <div id="modal-leaderboard-container" style="overflow-x: auto;">
+            <div style="font-size: 0.82rem; color: var(--text-muted); padding: 0.6rem 0;">加载中...</div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -1264,6 +1362,7 @@
 
   <script src="/vendor/tesseract/tesseract.min.js"></script>
   <script src="/local-recognition.js?v=20261128_cb_fs_v8"></script>
-  <script src="/app.js?v=20261128_auth_v15"></script>
+  <script src="/i18n.js?v=20261128_v3"></script>
+  <script src="/app.js?v=20261128_obs_v19"></script>
 </body>
 </html>
