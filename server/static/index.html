@@ -14,11 +14,14 @@
         <span>beatmania IIDX</span>
         <span class="logo-badge" style="background: linear-gradient(135deg, #ff007f, #ffd700);">BATTLE</span>
       </div>
-      <div class="header-user-area">
-        <button class="user-pill-btn" onclick="openUserModal()" id="btn-current-user" title="点击切换或注册玩家">
-          <span class="user-pill-icon">👤</span>
-          <span class="user-pill-name" id="display-user-name">MAIN</span>
+      <div class="header-user-area" style="display: flex; align-items: center; gap: 0.45rem;">
+        <button class="user-pill-btn" onclick="openUserModal('players')" id="btn-current-user" title="切换查看的玩家主页">
+          <span class="user-pill-icon">👀</span>
+          <span class="user-pill-name" id="display-user-name">AdminDog</span>
           <span class="user-pill-arrow">▾</span>
+        </button>
+        <button class="user-pill-btn" onclick="openUserModal('auth')" id="btn-auth-status" title="登录 / 注册 / 账号设置" style="border-color: rgba(255, 215, 0, 0.45);">
+          <span id="auth-status-text">🔐 登录</span>
         </button>
       </div>
     </div>
@@ -948,35 +951,138 @@
     </div>
   </div>
 
-  <!-- Modal: User Switch / Create -->
+  <!-- Modal: User Switch / Auth / Register / Claim -->
   <div class="modal-backdrop" id="user-modal" style="display: none;" onclick="closeUserModal(event)">
-    <div class="modal-dialog user-modal-dialog" onclick="event.stopPropagation()">
+    <div class="modal-dialog user-modal-dialog" style="max-width: 520px;" onclick="event.stopPropagation()">
       <div class="modal-header">
         <div>
-          <h2 style="font-size: 1.2rem;">👤 切换 / 注册玩家 (多用户)</h2>
-          <div style="color: var(--text-secondary); font-size: 0.82rem; margin-top: 0.2rem;">
-            每个玩家拥有完全独立的 DBR/DBM 点灯数据与成绩记录
+          <h2 style="font-size: 1.2rem;">👤 玩家名录 & 账号中心</h2>
+          <div style="color: var(--text-secondary); font-size: 0.8rem; margin-top: 0.2rem;">
+            公开围观所有玩家灯表 · 登录本人账号可上传/修改成绩与投票
           </div>
         </div>
         <button class="modal-close-btn" onclick="closeUserModal()">✕</button>
       </div>
       <div class="modal-body">
-        <div class="user-list-section">
-          <div style="font-size: 0.85rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 0.6rem;">
-            选择当前设备玩家:
+        <!-- Modal Tabs -->
+        <div style="display: flex; gap: 0.4rem; margin-bottom: 1rem; border-bottom: 1px solid var(--border-color); padding-bottom: 0.6rem;">
+          <button class="btn-secondary" id="um-tab-players" onclick="switchUserModalTab('players')" style="flex: 1; padding: 0.45rem 0.5rem; font-size: 0.84rem;">👀 玩家名录</button>
+          <button class="btn-secondary" id="um-tab-auth" onclick="switchUserModalTab('auth')" style="flex: 1; padding: 0.45rem 0.5rem; font-size: 0.84rem;">🔐 登录 / 我的</button>
+          <button class="btn-secondary" id="um-tab-register" onclick="switchUserModalTab('register')" style="flex: 1; padding: 0.45rem 0.5rem; font-size: 0.84rem;">➕ 注册账号</button>
+        </div>
+
+        <div id="auth-modal-alert" style="display:none; margin-bottom: 0.8rem; padding: 0.6rem 0.8rem; border-radius: 8px; font-size: 0.84rem; font-weight: 600;"></div>
+
+        <!-- Panel 1: Player Directory -->
+        <div id="um-panel-players">
+          <div style="font-size: 0.82rem; color: var(--text-secondary); margin-bottom: 0.6rem;">
+            点击任意玩家即可围观其 DBR/DBM 成绩与灯表；带「待认领」的老账号可绑定邮箱与密码激活：
           </div>
-          <div id="user-list-container" class="user-list-grid">
-            <!-- Dynamically populated -->
+          <div id="user-list-container" class="user-list-grid"></div>
+        </div>
+
+        <!-- Panel 2: Login / Logged-in Profile -->
+        <div id="um-panel-auth" style="display: none;">
+          <!-- Logged Out View -->
+          <div id="auth-login-form">
+            <div style="display: flex; flex-direction: column; gap: 0.7rem;">
+              <div>
+                <label style="display:block; font-size:0.8rem; color:var(--text-secondary); margin-bottom:0.25rem;">用户名或邮箱</label>
+                <input type="text" id="login-identifier" class="search-input" placeholder="输入用户名、邮箱或 DJ NAME" style="width:100%;">
+              </div>
+              <div>
+                <label style="display:block; font-size:0.8rem; color:var(--text-secondary); margin-bottom:0.25rem;">密码</label>
+                <input type="password" id="login-password" class="search-input" placeholder="输入登录密码" style="width:100%;" onkeydown="if(event.key==='Enter') handleAuthLogin()">
+              </div>
+              <button class="btn-primary" onclick="handleAuthLogin()" style="width:100%; padding:0.65rem; margin-top:0.2rem;">🔐 登录账号</button>
+              <div style="text-align:center; font-size:0.8rem; color:var(--text-muted); margin-top:0.2rem;">
+                还没有账号？<a href="javascript:void(0)" onclick="switchUserModalTab('register')" style="color:var(--accent-cyan);">立即注册</a>
+                &nbsp;·&nbsp; 老玩家？<a href="javascript:void(0)" onclick="switchUserModalTab('players')" style="color:var(--accent-gold);">去名录认领老账号</a>
+              </div>
+            </div>
+          </div>
+
+          <!-- Logged In View -->
+          <div id="auth-profile-view" style="display: none;">
+            <div style="padding: 0.85rem; border-radius: 10px; background: rgba(0,229,255,0.07); border: 1px solid rgba(0,229,255,0.28); margin-bottom: 0.9rem;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+                <div>
+                  <div style="font-weight: 800; font-size: 1.08rem; color: var(--accent-cyan);">
+                    DJ <span id="prof-dj-name">-</span>
+                    <span id="prof-admin-badge" style="display:none; font-size:0.7rem; background:#ffd700; color:#111; padding:0.1rem 0.4rem; border-radius:4px; margin-left:0.35rem; vertical-align:middle;">ADMIN</span>
+                  </div>
+                  <div style="font-size: 0.78rem; color: var(--text-secondary); margin-top: 0.2rem;">
+                    @<span id="prof-username">-</span> · <span id="prof-email">-</span>
+                  </div>
+                  <div id="prof-iidx-id-wrap" style="font-size: 0.78rem; color: var(--accent-gold); margin-top: 0.15rem; display:none;">
+                    IIDX ID: <span id="prof-iidx-id"></span>
+                  </div>
+                </div>
+                <button class="btn-secondary" onclick="switchToMyProfile()" style="font-size:0.78rem; padding:0.35rem 0.65rem; white-space:nowrap;">回到我的主页</button>
+              </div>
+            </div>
+
+            <!-- Edit Profile -->
+            <div style="display: flex; flex-direction: column; gap: 0.55rem; margin-bottom: 0.9rem;">
+              <div style="font-size:0.82rem; font-weight:700; color:var(--text-secondary);">✏️ 修改个人资料</div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.5rem;">
+                <input type="text" id="edit-dj-name" class="search-input" placeholder="DJ NAME (最多16位)" maxlength="16">
+                <input type="text" id="edit-iidx-id" class="search-input" placeholder="IIDX ID (可选, 如 1234-5678)" maxlength="9">
+              </div>
+              <button class="btn-secondary" onclick="handleUpdateProfile()" style="width:100%; padding:0.48rem;">保存资料修改</button>
+            </div>
+
+            <!-- Personal API Token for Live Stream Push -->
+            <div style="padding: 0.7rem; border-radius: 8px; background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); margin-bottom: 0.9rem;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.35rem;">
+                <span style="font-size:0.8rem; font-weight:700; color:var(--text-secondary);">🔑 个人 API Token（直播自动推分用）</span>
+                <div style="display:flex; gap:0.35rem;">
+                  <button class="btn-secondary" onclick="handleLoadApiToken()" style="font-size:0.72rem; padding:0.22rem 0.5rem;">查看 / 复制</button>
+                  <button class="btn-secondary" onclick="handleRotateApiToken()" style="font-size:0.72rem; padding:0.22rem 0.5rem;">重置</button>
+                </div>
+              </div>
+              <code id="prof-api-token" style="display:block; font-size:0.74rem; color:var(--accent-gold); word-break:break-all;">点击「查看 / 复制」获取</code>
+            </div>
+
+            <button class="btn-secondary" onclick="handleAuthLogout()" style="width:100%; padding:0.55rem; color:#ff6b6b; border-color:rgba(255,82,82,0.4);">🚪 退出登录</button>
           </div>
         </div>
 
-        <div style="margin-top: 1.2rem; padding-top: 1.2rem; border-top: 1px solid var(--border-color);">
-          <div style="font-size: 0.85rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 0.4rem;">
-            ➕ 注册新玩家 (输入 DJ NAME):
+        <!-- Panel 3: Register New Account / Claim Legacy Account -->
+        <div id="um-panel-register" style="display: none;">
+          <div id="claim-banner" style="display:none; margin-bottom:0.75rem; padding:0.65rem 0.8rem; border-radius:8px; background:rgba(255,215,0,0.12); border:1px solid rgba(255,215,0,0.45); font-size:0.82rem; color:var(--accent-gold);">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span>🏷️ 正在认领老账号：<strong id="claim-target-name">-</strong>（保留所有历史成绩）</span>
+              <button class="btn-secondary" onclick="cancelClaimMode()" style="font-size:0.72rem; padding:0.15rem 0.45rem;">取消认领</button>
+            </div>
           </div>
-          <div style="display: flex; gap: 0.5rem;">
-            <input type="text" id="input-new-djname" class="search-input" placeholder="例如: TAKA 或 KAN" maxlength="16" style="flex: 1;">
-            <button class="btn-primary" onclick="handleCreateUser()" style="white-space: nowrap;">创建并登录</button>
+
+          <div style="display: flex; flex-direction: column; gap: 0.6rem;">
+            <div>
+              <label style="display:block; font-size:0.78rem; color:var(--text-secondary); margin-bottom:0.2rem;">邮箱 *</label>
+              <input type="email" id="reg-email" class="search-input" placeholder="you@example.com" style="width:100%;">
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.5rem;">
+              <div>
+                <label style="display:block; font-size:0.78rem; color:var(--text-secondary); margin-bottom:0.2rem;">用户名 (登录用) *</label>
+                <input type="text" id="reg-username" class="search-input" placeholder="3~24位字母/数字" maxlength="24" style="width:100%;">
+              </div>
+              <div>
+                <label style="display:block; font-size:0.78rem; color:var(--text-secondary); margin-bottom:0.2rem;">DJ NAME (展示名) *</label>
+                <input type="text" id="reg-djname" class="search-input" placeholder="例如: TAKA" maxlength="16" style="width:100%;">
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.5rem;">
+              <div>
+                <label style="display:block; font-size:0.78rem; color:var(--text-secondary); margin-bottom:0.2rem;">密码 (至少6位) *</label>
+                <input type="password" id="reg-password" class="search-input" placeholder="设置登录密码" style="width:100%;">
+              </div>
+              <div>
+                <label style="display:block; font-size:0.78rem; color:var(--text-secondary); margin-bottom:0.2rem;">IIDX ID (可选)</label>
+                <input type="text" id="reg-iidx-id" class="search-input" placeholder="如 1234-5678" maxlength="9" style="width:100%;">
+              </div>
+            </div>
+            <button class="btn-primary" id="btn-reg-submit" onclick="handleAuthRegisterOrClaim()" style="width:100%; padding:0.65rem; margin-top:0.25rem;">✨ 注册并登录</button>
           </div>
         </div>
       </div>
@@ -1158,6 +1264,6 @@
 
   <script src="/vendor/tesseract/tesseract.min.js"></script>
   <script src="/local-recognition.js?v=20261128_cb_fs_v8"></script>
-  <script src="/app.js?v=20261128_local_ocr_v14"></script>
+  <script src="/app.js?v=20261128_auth_v15"></script>
 </body>
 </html>

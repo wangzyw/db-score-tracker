@@ -5,21 +5,32 @@ let libraryOffset = 0;
 const libraryLimit = 30;
 let currentBattleFilter = "";
 
-// ----------------- USER MANAGEMENT (MULTI-USER) -----------------
+// ----------------- USER MANAGEMENT & AUTH SYSTEM -----------------
+let authUser = null; // Currently logged-in user (null if guest / read-only)
+let claimTargetUser = null; // {id, dj_name} when claiming a legacy account
+
 function getCurrentUserId() {
   const uid = localStorage.getItem("iidx_user_id");
   return uid ? parseInt(uid) : 1;
 }
 
 function getCurrentDjName() {
-  return localStorage.getItem("iidx_dj_name") || "MAIN";
+  const saved = localStorage.getItem("iidx_dj_name");
+  if (!saved || (saved === "MAIN" && getCurrentUserId() === 1)) {
+    return "AdminDog";
+  }
+  return saved;
+}
+
+function canEditCurrentProfile() {
+  if (!authUser) return false;
+  return authUser.id === getCurrentUserId() || Boolean(authUser.is_admin);
 }
 
 function setCurrentUser(id, name) {
   localStorage.setItem("iidx_user_id", id);
   localStorage.setItem("iidx_dj_name", name);
   updateUserDisplay();
-  // Reload all active views with fresh user data
   loadScores();
   currentDbrData = null;
   currentDbm9Data = null;
@@ -33,12 +44,104 @@ function setCurrentUser(id, name) {
 function updateUserDisplay() {
   const nameEl = document.getElementById("display-user-name");
   if (nameEl) nameEl.innerText = getCurrentDjName();
+
+  const authTextEl = document.getElementById("auth-status-text");
+  const authBtn = document.getElementById("btn-auth-status");
+  if (authTextEl && authBtn) {
+    if (authUser) {
+      const editable = canEditCurrentProfile();
+      authTextEl.innerText = authUser.is_admin
+        ? `🛡️ ${authUser.dj_name}`
+        : (editable ? `✅ ${authUser.dj_name}` : `👤 ${authUser.dj_name} (围观)`);
+      authBtn.style.borderColor = editable ? "rgba(0, 230, 118, 0.55)" : "rgba(0, 229, 255, 0.45)";
+    } else {
+      authTextEl.innerText = "🔐 登录 / 注册";
+      authBtn.style.borderColor = "rgba(255, 215, 0, 0.5)";
+    }
+  }
 }
 
-async function openUserModal() {
-  const modal = document.getElementById("user-modal");
+async function initAuthState() {
+  try {
+    const res = await fetch("/api/auth/me");
+    if (res.ok) {
+      const data = await res.json();
+      authUser = data.authenticated ? data.user : null;
+      if (authUser && !localStorage.getItem("iidx_user_id")) {
+        localStorage.setItem("iidx_user_id", authUser.id);
+        localStorage.setItem("iidx_dj_name", authUser.dj_name);
+      } else if (authUser && authUser.id === getCurrentUserId()) {
+        localStorage.setItem("iidx_dj_name", authUser.dj_name);
+      }
+    }
+  } catch (e) {
+    console.warn("Auth state check failed:", e);
+  }
+  updateUserDisplay();
+}
+
+function showAuthAlert(msg, isError = false) {
+  const el = document.getElementById("auth-modal-alert");
+  if (!el) return;
+  if (!msg) {
+    el.style.display = "none";
+    return;
+  }
+  el.style.display = "block";
+  el.style.background = isError ? "rgba(255,82,82,0.14)" : "rgba(0,230,118,0.14)";
+  el.style.border = isError ? "1px solid rgba(255,82,82,0.5)" : "1px solid rgba(0,230,118,0.5)";
+  el.style.color = isError ? "#ff6b6b" : "#00e676";
+  el.innerText = msg;
+}
+
+function switchUserModalTab(tab) {
+  showAuthAlert("");
+  ["players", "auth", "register"].forEach((t) => {
+    const panel = document.getElementById(`um-panel-${t}`);
+    const btn = document.getElementById(`um-tab-${t}`);
+    if (panel) panel.style.display = t === tab ? "block" : "none";
+    if (btn) {
+      btn.style.borderColor = t === tab ? "var(--accent-cyan)" : "var(--border-color)";
+      btn.style.color = t === tab ? "var(--accent-cyan)" : "var(--text-secondary)";
+      btn.style.background = t === tab ? "rgba(0,229,255,0.12)" : "";
+    }
+  });
+  if (tab === "players") loadUserDirectory();
+  if (tab === "auth") renderAuthPanel();
+}
+
+function renderAuthPanel() {
+  const loginForm = document.getElementById("auth-login-form");
+  const profileView = document.getElementById("auth-profile-view");
+  if (!loginForm || !profileView) return;
+
+  if (!authUser) {
+    loginForm.style.display = "block";
+    profileView.style.display = "none";
+    return;
+  }
+  loginForm.style.display = "none";
+  profileView.style.display = "block";
+  document.getElementById("prof-dj-name").innerText = authUser.dj_name || "-";
+  document.getElementById("prof-username").innerText = authUser.username || "-";
+  document.getElementById("prof-email").innerText = authUser.email || "-";
+  document.getElementById("prof-admin-badge").style.display = authUser.is_admin ? "inline-block" : "none";
+
+  const iidxWrap = document.getElementById("prof-iidx-id-wrap");
+  if (authUser.iidx_id) {
+    iidxWrap.style.display = "block";
+    document.getElementById("prof-iidx-id").innerText = authUser.iidx_id;
+  } else {
+    iidxWrap.style.display = "none";
+  }
+
+  document.getElementById("edit-dj-name").value = authUser.dj_name || "";
+  document.getElementById("edit-iidx-id").value = authUser.iidx_id || "";
+}
+
+async function loadUserDirectory() {
   const container = document.getElementById("user-list-container");
-  modal.style.display = "flex";
+  if (!container) return;
   container.innerHTML = `<div style="text-align:center; padding: 1.5rem; color: var(--text-muted);"><div class="spinner" style="width:24px;height:24px;margin: 0 auto 0.5rem;"></div>正在同步玩家名录...</div>`;
 
   try {
@@ -46,24 +149,49 @@ async function openUserModal() {
     const data = await res.json();
     const currentUid = getCurrentUserId();
 
-    container.innerHTML = (data.users || []).map(u => {
+    container.innerHTML = (data.users || []).map((u) => {
       const isCur = u.id === currentUid;
+      const isMe = authUser && authUser.id === u.id;
+      const safeName = (u.dj_name || "").replace(/'/g, "\\'");
+      const badges = [];
+      if (u.is_admin) badges.push(`<span style="font-size:0.65rem; background:#ffd700; color:#111; padding:0.08rem 0.35rem; border-radius:4px; font-weight:800;">ADMIN</span>`);
+      if (isMe) badges.push(`<span style="font-size:0.65rem; background:rgba(0,230,118,0.2); color:#00e676; border:1px solid #00e676; padding:0.06rem 0.35rem; border-radius:4px;">本人已登录</span>`);
+      if (!u.claimed) badges.push(`<span style="font-size:0.65rem; background:rgba(255,215,0,0.16); color:var(--accent-gold); border:1px solid rgba(255,215,0,0.45); padding:0.06rem 0.35rem; border-radius:4px;">待认领</span>`);
+
+      const subParts = [];
+      if (u.username) subParts.push(`@${u.username}`);
+      if (u.iidx_id) subParts.push(`IIDX ${u.iidx_id}`);
+      if (u.created_at) subParts.push(u.created_at.slice(0, 10));
+
       return `
-        <div class="user-list-item ${isCur ? 'active' : ''}" onclick="selectUser(${u.id}, '${u.dj_name.replace(/'/g, "\\'")}')">
+        <div class="user-list-item ${isCur ? "active" : ""}" onclick="selectUser(${u.id}, '${safeName}')">
           <div style="display:flex; align-items:center; gap: 0.7rem;">
             <div class="user-avatar-tag">DJ</div>
             <div>
-              <div style="font-weight: 800; font-size: 1.05rem; color: ${isCur ? 'var(--accent-cyan)' : 'var(--text-primary)'};">${u.dj_name}</div>
-              <div style="font-size: 0.72rem; color: var(--text-muted);">注册: ${u.created_at ? u.created_at.slice(0, 10) : '-'}</div>
+              <div style="font-weight: 800; font-size: 1.02rem; display:flex; align-items:center; gap:0.35rem; flex-wrap:wrap; color: ${isCur ? "var(--accent-cyan)" : "var(--text-primary)"};">
+                <span>${u.dj_name}</span>
+                ${badges.join("")}
+              </div>
+              <div style="font-size: 0.72rem; color: var(--text-muted); margin-top:0.1rem;">${subParts.join(" · ") || "-"}</div>
             </div>
           </div>
-          ${isCur ? `<span class="badge" style="background: rgba(0,229,255,0.2); color: var(--accent-cyan); border: 1px solid var(--accent-cyan);">当前使用中</span>` : `<span style="font-size: 0.8rem; color: var(--text-secondary);">点击切换 ➔</span>`}
+          <div style="display:flex; align-items:center; gap:0.45rem;">
+            ${!u.claimed ? `<button class="btn-secondary" onclick="event.stopPropagation(); startClaimAccount(${u.id}, '${safeName}', '${(u.username || "").replace(/'/g, "\\'")}')" style="font-size:0.74rem; padding:0.25rem 0.55rem; color:var(--accent-gold); border-color:rgba(255,215,0,0.5);">🏷️ 认领</button>` : ""}
+            ${isCur ? `<span class="badge" style="background: rgba(0,229,255,0.2); color: var(--accent-cyan); border: 1px solid var(--accent-cyan);">当前查看</span>` : `<span style="font-size: 0.78rem; color: var(--text-secondary);">围观 ➔</span>`}
+          </div>
         </div>
       `;
     }).join("");
   } catch (e) {
     container.innerHTML = `<div style="color: #ff5252; padding: 1rem;">获取用户列表失败: ${e}</div>`;
   }
+}
+
+function openUserModal(initialTab = "players") {
+  const modal = document.getElementById("user-modal");
+  modal.style.display = "flex";
+  cancelClaimMode(false);
+  switchUserModalTab(initialTab);
 }
 
 function closeUserModal(e) {
@@ -76,30 +204,174 @@ function selectUser(id, name) {
   closeUserModal();
 }
 
-async function handleCreateUser() {
-  const input = document.getElementById("input-new-djname");
-  const name = input.value.trim().toUpperCase();
-  if (!name) {
-    alert("请输入 DJ NAME");
+function switchToMyProfile() {
+  if (!authUser) return;
+  setCurrentUser(authUser.id, authUser.dj_name);
+  closeUserModal();
+}
+
+function startClaimAccount(uid, djName, existingUsername) {
+  claimTargetUser = { id: uid, dj_name: djName };
+  switchUserModalTab("register");
+  document.getElementById("claim-banner").style.display = "block";
+  document.getElementById("claim-target-name").innerText = djName;
+  document.getElementById("reg-djname").value = djName;
+  document.getElementById("reg-username").value = existingUsername || djName;
+  document.getElementById("reg-email").value = "";
+  document.getElementById("reg-password").value = "";
+  document.getElementById("reg-iidx-id").value = "";
+  document.getElementById("btn-reg-submit").innerText = `🏷️ 认领「${djName}」并登录`;
+}
+
+function cancelClaimMode(clearInputs = true) {
+  claimTargetUser = null;
+  const banner = document.getElementById("claim-banner");
+  if (banner) banner.style.display = "none";
+  const btn = document.getElementById("btn-reg-submit");
+  if (btn) btn.innerText = "✨ 注册并登录";
+  if (clearInputs) {
+    ["reg-email", "reg-username", "reg-djname", "reg-password", "reg-iidx-id"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.value = "";
+    });
+  }
+}
+
+async function handleAuthLogin() {
+  const identifier = (document.getElementById("login-identifier")?.value || "").trim();
+  const password = document.getElementById("login-password")?.value || "";
+  if (!identifier || !password) {
+    showAuthAlert("请输入用户名/邮箱和密码", true);
     return;
   }
   try {
-    const res = await fetch("/api/users", {
+    const res = await fetch("/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dj_name: name })
+      body: JSON.stringify({ identifier, password }),
     });
     const data = await res.json();
-    if (data.success && data.user) {
-      input.value = "";
-      setCurrentUser(data.user.id, data.user.dj_name);
-      closeUserModal();
-      alert(`🎉 已成功创建并切换至玩家【${data.user.dj_name}】！`);
-    } else {
-      alert("创建失败: " + (data.detail || data.message || "未知错误"));
+    if (!res.ok || !data.success) {
+      showAuthAlert(data.detail || data.message || "登录失败", true);
+      return;
+    }
+    authUser = data.user;
+    document.getElementById("login-password").value = "";
+    setCurrentUser(authUser.id, authUser.dj_name);
+    showAuthAlert(data.message || "登录成功！", false);
+    renderAuthPanel();
+    setTimeout(() => closeUserModal(), 650);
+  } catch (e) {
+    showAuthAlert("网络错误: " + e, true);
+  }
+}
+
+async function handleAuthRegisterOrClaim() {
+  const email = (document.getElementById("reg-email")?.value || "").trim();
+  const username = (document.getElementById("reg-username")?.value || "").trim();
+  const dj_name = (document.getElementById("reg-djname")?.value || "").trim();
+  const password = document.getElementById("reg-password")?.value || "";
+  const iidx_id = (document.getElementById("reg-iidx-id")?.value || "").trim();
+
+  if (!email || !username || !dj_name || !password) {
+    showAuthAlert("请完整填写邮箱、用户名、DJ NAME 和密码", true);
+    return;
+  }
+  const isClaim = Boolean(claimTargetUser);
+  const endpoint = isClaim ? "/api/auth/claim" : "/api/auth/register";
+  const body = isClaim
+    ? { user_id: claimTargetUser.id, email, username, dj_name, password, iidx_id }
+    : { email, username, dj_name, password, iidx_id };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showAuthAlert(data.detail || data.message || "操作失败", true);
+      return;
+    }
+    authUser = data.user;
+    cancelClaimMode(true);
+    setCurrentUser(authUser.id, authUser.dj_name);
+    showAuthAlert(data.message || "操作成功！", false);
+    setTimeout(() => closeUserModal(), 700);
+  } catch (e) {
+    showAuthAlert("网络错误: " + e, true);
+  }
+}
+
+async function handleAuthLogout() {
+  try {
+    await fetch("/api/auth/logout", { method: "POST" });
+  } catch (_) {}
+  authUser = null;
+  updateUserDisplay();
+  renderAuthPanel();
+  showAuthAlert("已退出登录（当前为公开围观模式）", false);
+}
+
+async function handleUpdateProfile() {
+  if (!authUser) return;
+  const dj_name = (document.getElementById("edit-dj-name")?.value || "").trim();
+  const iidx_id = (document.getElementById("edit-iidx-id")?.value || "").trim();
+  try {
+    const res = await fetch("/api/auth/profile", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dj_name, iidx_id }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showAuthAlert(data.detail || "更新失败", true);
+      return;
+    }
+    authUser = data.user;
+    if (getCurrentUserId() === authUser.id) {
+      localStorage.setItem("iidx_dj_name", authUser.dj_name);
+    }
+    updateUserDisplay();
+    renderAuthPanel();
+    showAuthAlert("资料已保存 ✅", false);
+  } catch (e) {
+    showAuthAlert("网络错误: " + e, true);
+  }
+}
+
+async function handleLoadApiToken() {
+  try {
+    const res = await fetch("/api/auth/api-token");
+    const data = await res.json();
+    if (!res.ok) {
+      showAuthAlert(data.detail || "获取失败", true);
+      return;
+    }
+    const el = document.getElementById("prof-api-token");
+    if (el) el.innerText = data.api_token;
+    if (navigator.clipboard && data.api_token) {
+      await navigator.clipboard.writeText(data.api_token).catch(() => {});
+      showAuthAlert("API Token 已复制到剪贴板 ✅", false);
     }
   } catch (e) {
-    alert("网络错误: " + e);
+    showAuthAlert("获取失败: " + e, true);
+  }
+}
+
+async function handleRotateApiToken() {
+  if (!confirm("确定要重置 API Token 吗？旧 Token 将立即失效。")) return;
+  try {
+    const res = await fetch("/api/auth/api-token/rotate", { method: "POST" });
+    const data = await res.json();
+    if (res.ok && data.api_token) {
+      const el = document.getElementById("prof-api-token");
+      if (el) el.innerText = data.api_token;
+      showAuthAlert("新 API Token 已生成 ✅", false);
+    }
+  } catch (e) {
+    showAuthAlert("重置失败: " + e, true);
   }
 }
 
@@ -107,6 +379,7 @@ let isLibraryLoaded = false;
 
 document.addEventListener("DOMContentLoaded", () => {
   updateUserDisplay();
+  initAuthState();
   setupTabs();
   setupDropZone();
   setupLibraryFilters();

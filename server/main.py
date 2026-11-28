@@ -34,6 +34,24 @@ sys.path.append(PROJECT_ROOT)
 from core_engine.iidx_parser import IIDXParser
 from core_engine.live_tracker import LiveStreamTracker
 from core_engine.obs_bridge import OBSAutoBridge
+from server.auth import (
+    SESSION_COOKIE_NAME,
+    clear_session_cookie,
+    create_session,
+    ensure_auth_schema,
+    generate_api_token,
+    get_current_user,
+    hash_password,
+    normalize_iidx_id,
+    require_admin,
+    require_auth,
+    require_owner_or_admin,
+    serialize_private_user,
+    serialize_public_user,
+    set_session_cookie,
+    validate_registration_fields,
+    verify_password,
+)
 
 app = FastAPI(title="IIDX Score Scanner API", version="2.0.0")
 
@@ -202,13 +220,304 @@ class QuickLampRequest(BaseModel):
 def get_users():
     conn = get_db()
     cur = conn.cursor()
-    cur.execute("SELECT id, dj_name, created_at FROM users ORDER BY id ASC")
-    users = [dict(r) for r in cur.fetchall()]
+    cur.execute("SELECT * FROM users ORDER BY id ASC")
+    users = [serialize_public_user(dict(r)) for r in cur.fetchall()]
     conn.close()
     return {"users": users}
 
+
+class RegisterRequest(BaseModel):
+    email: str
+    username: str
+    dj_name: str
+    password: str
+    iidx_id: Optional[str] = ""
+
+
+class LoginRequest(BaseModel):
+    identifier: str  # username or email
+    password: str
+
+
+class ClaimAccountRequest(BaseModel):
+    user_id: int
+    email: str
+    username: str
+    dj_name: Optional[str] = None
+    password: str
+    iidx_id: Optional[str] = ""
+
+
+class UpdateProfileRequest(BaseModel):
+    dj_name: Optional[str] = None
+    iidx_id: Optional[str] = None
+    email: Optional[str] = None
+    current_password: Optional[str] = None
+    new_password: Optional[str] = None
+
+
+# Ensure auth schema & migrate legacy users (MAIN -> AdminDog, is_admin=1) on startup
+ensure_auth_schema(DB_PATH)
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request):
+    user = get_current_user(request, DB_PATH)
+    if not user:
+        return {"authenticated": False, "user": None}
+    return {"authenticated": True, "user": serialize_private_user(user)}
+
+
+@app.post("/api/auth/register")
+def auth_register(req: RegisterRequest, request: Request, response: Response):
+    fields = validate_registration_fields(
+        req.email, req.username, req.dj_name, req.password, req.iidx_id
+    )
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        if cur.execute(
+            "SELECT 1 FROM users WHERE email = ? COLLATE NOCASE", (fields["email"],)
+        ).fetchone():
+            raise HTTPException(status_code=400, detail="该邮箱已被注册")
+        if cur.execute(
+            "SELECT 1 FROM users WHERE username = ? COLLATE NOCASE", (fields["username"],)
+        ).fetchone():
+            raise HTTPException(status_code=400, detail="该用户名已被占用")
+        if cur.execute(
+            "SELECT 1 FROM users WHERE dj_name = ? COLLATE NOCASE", (fields["dj_name"],)
+        ).fetchone():
+            raise HTTPException(status_code=400, detail="该 DJ NAME 已被占用")
+
+        pw_hash = hash_password(fields["password"])
+        api_token = generate_api_token()
+        cur.execute(
+            """
+            INSERT INTO users (dj_name, username, email, password_hash, iidx_id, is_admin, api_token)
+            VALUES (?, ?, ?, ?, ?, 0, ?)
+            """,
+            (
+                fields["dj_name"],
+                fields["username"],
+                fields["email"],
+                pw_hash,
+                fields["iidx_id"],
+                api_token,
+            ),
+        )
+        uid = cur.lastrowid
+        session_token = create_session(conn, uid)
+        conn.commit()
+        user_row = dict(cur.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone())
+    finally:
+        conn.close()
+
+    set_session_cookie(response, request, session_token)
+    return {
+        "success": True,
+        "user": serialize_private_user(user_row),
+        "message": "注册成功并已自动登录",
+    }
+
+
+@app.post("/api/auth/login")
+def auth_login(req: LoginRequest, request: Request, response: Response):
+    ident = (req.identifier or "").strip()
+    pw = req.password or ""
+    if not ident or not pw:
+        raise HTTPException(status_code=400, detail="请输入用户名/邮箱和密码")
+
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        row = cur.execute(
+            """
+            SELECT * FROM users
+            WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE OR dj_name = ? COLLATE NOCASE
+            LIMIT 1
+            """,
+            (ident, ident.lower(), ident),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=401, detail="用户名/邮箱或密码错误")
+        user_row = dict(row)
+        if not user_row.get("password_hash"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"账号「{user_row['dj_name']}」尚未认领，请点击「认领老账号」设置邮箱和密码",
+            )
+        if not verify_password(pw, user_row["password_hash"]):
+            raise HTTPException(status_code=401, detail="用户名/邮箱或密码错误")
+
+        if not user_row.get("api_token"):
+            new_tok = generate_api_token()
+            cur.execute("UPDATE users SET api_token = ? WHERE id = ?", (new_tok, user_row["id"]))
+            user_row["api_token"] = new_tok
+
+        session_token = create_session(conn, user_row["id"])
+        conn.commit()
+    finally:
+        conn.close()
+
+    set_session_cookie(response, request, session_token)
+    return {
+        "success": True,
+        "user": serialize_private_user(user_row),
+        "message": f"欢迎回来，DJ {user_row['dj_name']}",
+    }
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response):
+    token = (request.cookies.get(SESSION_COOKIE_NAME) or "").strip()
+    if token:
+        conn = get_db()
+        conn.execute("DELETE FROM user_sessions WHERE token = ?", (token,))
+        conn.commit()
+        conn.close()
+    clear_session_cookie(response)
+    return {"success": True, "message": "已退出登录"}
+
+
+@app.post("/api/auth/claim")
+def auth_claim_account(req: ClaimAccountRequest, request: Request, response: Response):
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        row = cur.execute("SELECT * FROM users WHERE id = ?", (req.user_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="目标账号不存在")
+        target = dict(row)
+        if target.get("password_hash"):
+            raise HTTPException(status_code=400, detail="该账号已被认领，请直接登录")
+
+        dj_name_final = (req.dj_name or target["dj_name"] or "").strip()
+        fields = validate_registration_fields(
+            req.email, req.username, dj_name_final, req.password, req.iidx_id
+        )
+
+        if cur.execute(
+            "SELECT 1 FROM users WHERE email = ? COLLATE NOCASE AND id != ?",
+            (fields["email"], req.user_id),
+        ).fetchone():
+            raise HTTPException(status_code=400, detail="该邮箱已被其他账号使用")
+        if cur.execute(
+            "SELECT 1 FROM users WHERE username = ? COLLATE NOCASE AND id != ?",
+            (fields["username"], req.user_id),
+        ).fetchone():
+            raise HTTPException(status_code=400, detail="该用户名已被其他账号占用")
+        if cur.execute(
+            "SELECT 1 FROM users WHERE dj_name = ? COLLATE NOCASE AND id != ?",
+            (fields["dj_name"], req.user_id),
+        ).fetchone():
+            raise HTTPException(status_code=400, detail="该 DJ NAME 已被其他账号占用")
+
+        pw_hash = hash_password(fields["password"])
+        api_token = target.get("api_token") or generate_api_token()
+        cur.execute(
+            """
+            UPDATE users
+            SET email = ?, username = ?, dj_name = ?, password_hash = ?, iidx_id = ?, api_token = ?
+            WHERE id = ?
+            """,
+            (
+                fields["email"],
+                fields["username"],
+                fields["dj_name"],
+                pw_hash,
+                fields["iidx_id"],
+                api_token,
+                req.user_id,
+            ),
+        )
+        session_token = create_session(conn, req.user_id)
+        conn.commit()
+        updated = dict(cur.execute("SELECT * FROM users WHERE id = ?", (req.user_id,)).fetchone())
+    finally:
+        conn.close()
+
+    set_session_cookie(response, request, session_token)
+    return {
+        "success": True,
+        "user": serialize_private_user(updated),
+        "message": f"账号「{updated['dj_name']}」认领成功并已登录！",
+    }
+
+
+@app.put("/api/auth/profile")
+def auth_update_profile(req: UpdateProfileRequest, request: Request):
+    me = require_auth(request, DB_PATH)
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        updates = {}
+        if req.dj_name is not None:
+            dj = req.dj_name.strip()
+            if not dj or len(dj) > 16:
+                raise HTTPException(status_code=400, detail="DJ NAME 需为 1~16 位字符")
+            if cur.execute(
+                "SELECT 1 FROM users WHERE dj_name = ? COLLATE NOCASE AND id != ?", (dj, me["id"])
+            ).fetchone():
+                raise HTTPException(status_code=400, detail="该 DJ NAME 已被占用")
+            updates["dj_name"] = dj
+
+        if req.iidx_id is not None:
+            updates["iidx_id"] = normalize_iidx_id(req.iidx_id)
+
+        if req.email is not None:
+            em = req.email.strip().lower()
+            if not em or "@" not in em:
+                raise HTTPException(status_code=400, detail="请输入有效的邮箱地址")
+            if cur.execute(
+                "SELECT 1 FROM users WHERE email = ? COLLATE NOCASE AND id != ?", (em, me["id"])
+            ).fetchone():
+                raise HTTPException(status_code=400, detail="该邮箱已被其他账号使用")
+            updates["email"] = em
+
+        if req.new_password:
+            if len(req.new_password) < 6:
+                raise HTTPException(status_code=400, detail="新密码至少需要 6 位")
+            if not req.current_password or not verify_password(req.current_password, me.get("password_hash") or ""):
+                raise HTTPException(status_code=400, detail="当前密码不正确")
+            updates["password_hash"] = hash_password(req.new_password)
+
+        if updates:
+            set_clause = ", ".join(f"{k} = ?" for k in updates.keys())
+            cur.execute(f"UPDATE users SET {set_clause} WHERE id = ?", (*updates.values(), me["id"]))
+            conn.commit()
+        updated = dict(cur.execute("SELECT * FROM users WHERE id = ?", (me["id"],)).fetchone())
+    finally:
+        conn.close()
+    return {"success": True, "user": serialize_private_user(updated), "message": "资料已更新"}
+
+
+@app.get("/api/auth/api-token")
+def auth_get_api_token(request: Request):
+    me = require_auth(request, DB_PATH)
+    token = me.get("api_token") or ""
+    if not token:
+        token = generate_api_token()
+        conn = get_db()
+        conn.execute("UPDATE users SET api_token = ? WHERE id = ?", (token, me["id"]))
+        conn.commit()
+        conn.close()
+    return {"api_token": token, "user_id": me["id"]}
+
+
+@app.post("/api/auth/api-token/rotate")
+def auth_rotate_api_token(request: Request):
+    me = require_auth(request, DB_PATH)
+    token = generate_api_token()
+    conn = get_db()
+    conn.execute("UPDATE users SET api_token = ? WHERE id = ?", (token, me["id"]))
+    conn.commit()
+    conn.close()
+    return {"success": True, "api_token": token, "user_id": me["id"]}
+
+
 @app.post("/api/users")
-def create_user(req: CreateUserRequest):
+def create_user(req: CreateUserRequest, request: Request):
+    require_admin(request, DB_PATH)
     name = req.dj_name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="DJ NAME 不能为空")
@@ -217,17 +526,18 @@ def create_user(req: CreateUserRequest):
 
     conn = get_db()
     cur = conn.cursor()
-    cur.execute("SELECT id, dj_name FROM users WHERE dj_name = ? COLLATE NOCASE", (name,))
+    cur.execute("SELECT * FROM users WHERE dj_name = ? COLLATE NOCASE", (name,))
     existing = cur.fetchone()
     if existing:
         conn.close()
-        return {"success": True, "user": dict(existing), "message": "玩家已存在，已为您自动切换"}
+        return {"success": True, "user": serialize_public_user(dict(existing)), "message": "玩家已存在"}
 
     cur.execute("INSERT INTO users (dj_name, pin) VALUES (?, ?)", (name, req.pin or ""))
     uid = cur.lastrowid
     conn.commit()
+    row = dict(cur.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone())
     conn.close()
-    return {"success": True, "user": {"id": uid, "dj_name": name}, "message": "创建成功"}
+    return {"success": True, "user": serialize_public_user(row), "message": "创建成功"}
 
 @app.get("/api/stats")
 def get_stats(user_id: int = Query(1)):
@@ -440,14 +750,16 @@ def recognize_image(
     return res_dict
 
 @app.post("/api/scores")
-def save_score(req: SaveScoreRequest):
+def save_score(req: SaveScoreRequest, request: Request):
     from core_engine.score_upsert import upsert_best_score
+
+    user_id = req.user_id or 1
+    require_owner_or_admin(request, DB_PATH, user_id)
 
     conn = get_db()
     cur = conn.cursor()
 
     lamp_to_save = req.true_lamp or req.clear_lamp or "E-CLEAR"
-    user_id = req.user_id or 1
 
     req_source = getattr(req, "source", None)
     if not req_source:
@@ -605,7 +917,18 @@ def list_scores(
     return {"scores": scores}
 
 @app.delete("/api/scores/{score_id}")
-def delete_score(score_id: int):
+def delete_score(score_id: int, request: Request):
+    conn = get_db()
+    cur = conn.cursor()
+    row = cur.execute("SELECT user_id FROM scores WHERE id = ?", (score_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="成绩记录不存在")
+    owner_id = row["user_id"] or 1
+    conn.close()
+
+    require_owner_or_admin(request, DB_PATH, owner_id)
+
     conn = get_db()
     cur = conn.cursor()
     cur.execute("DELETE FROM scores WHERE id = ?", (score_id,))
@@ -1026,7 +1349,8 @@ def save_quick_lamp_record(req: QuickLampRequest, default_mirror: str = "OFF/MIR
     return {"success": True, "lamp": lamp}
 
 @app.post("/api/dbr-table/lamp")
-def update_dbr_lamp(req: QuickLampRequest):
+def update_dbr_lamp(req: QuickLampRequest, request: Request):
+    require_owner_or_admin(request, DB_PATH, req.user_id or 1)
     req.battle_type = "DBR"
     return save_quick_lamp_record(req, default_mirror="RAN/RAN", default_desc="随机 (DBR: 1P/2P RAN)")
 
@@ -1315,7 +1639,8 @@ def get_dbm_table(
     }, request)
 
 @app.post("/api/dbm-table/lamp")
-def update_dbm_lamp(req: QuickLampRequest):
+def update_dbm_lamp(req: QuickLampRequest, request: Request):
+    require_owner_or_admin(request, DB_PATH, req.user_id or 1)
     req.battle_type = "DBM"
     return save_quick_lamp_record(req, default_mirror="OFF/MIR", default_desc="右M (1P OFF / 2P MIR)")
 
@@ -1507,16 +1832,15 @@ def get_chart_votes(
     }
 
 @app.post("/api/chart-votes")
-def submit_chart_vote(req: VoteRequest):
+def submit_chart_vote(req: VoteRequest, request: Request):
+    me = require_auth(request, DB_PATH)
     conn = get_db()
     cur = conn.cursor()
     table_type = "DBM" if req.table_type.upper() == "DBM" else "DBR"
     info = _resolve_chart_tier_info(conn, req.song_key, req.difficulty, table_type)
 
-    user_id = req.user_id or 1
-    cur.execute("SELECT dj_name FROM users WHERE id = ?", (user_id,))
-    u_row = cur.fetchone()
-    dj_name = u_row["dj_name"] if u_row else "MAIN"
+    user_id = me["id"]
+    dj_name = me["dj_name"]
 
     voted_tier = req.voted_tier.strip()
     if not voted_tier:
@@ -1630,7 +1954,8 @@ def get_tier_change_logs(
     return {"logs": logs, "total": len(logs)}
 
 @app.post("/api/tier-change-logs/apply")
-def apply_tier_change(req: ApplyTierChangeRequest):
+def apply_tier_change(req: ApplyTierChangeRequest, request: Request):
+    require_admin(request, DB_PATH)
     conn = get_db()
     cur = conn.cursor()
     table_type = "DBM" if req.table_type.upper() == "DBM" else "DBR"
