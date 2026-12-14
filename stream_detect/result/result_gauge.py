@@ -103,29 +103,39 @@ def result_gauge_option(
         langs=['en-US']
     ).upper()
 
-    is_battle = "BATTLE" in raw
+    normalized_raw = re.sub(r"[^A-Z0-9]", "", raw)
+    # Normalize common OCR digit/letter lookalikes inside option tokens (0->O, 1->I)
+    opt_alpha = normalized_raw.replace("0", "O").replace("1", "I")
+    has_battle_marker = any(k in opt_alpha for k in ("BATTLE", "BATT", "ATTLE", "TTLE"))
+    has_dbr_marker = "RANRAN" in opt_alpha or "RANDOM" in opt_alpha or ("RAN" in opt_alpha and "MIR" not in opt_alpha)
+    dbm_markers = {
+        "OFFMIR": "OFF/MIR (右M)",
+        "MIROFF": "MIR/OFF (左M)",
+        "MIRMIR": "MIR/MIR (双M)",
+    }
+    dbm_marker = next((marker for marker in dbm_markers if marker in opt_alpha), None)
+    # Normal DP also displays OFF/MIR, MIR/OFF, RAN/RAN in USE OPTION; ONLY BATTLE marks DBR/DBM!
+    is_battle = has_battle_marker
     has_ascr = bool(re.search(r"A[·•\.\-_\s]*SCR|ASCR", raw)) or "免盘" in raw
 
     mirror_type = "OFF/OFF"
     battle_type = "DP"
 
     if is_battle:
-        if any(k in raw for k in ["RAN/RAN", "RANDOM"]):
+        if dbm_marker:
+            battle_type = "DBM"
+        elif has_dbr_marker:
             battle_type = "DBR"
             mirror_type = "RAN/RAN"
-        elif any(k in raw for k in ["OFF/MIR", "MIR/OFF", "MIR/MIR", "MIRROR"]):
+        elif "MIR" in opt_alpha:
             battle_type = "DBM"
-            if "OFF/MIR" in raw:
-                mirror_type = "OFF/MIR (右M)"
-            elif "MIR/OFF" in raw:
-                mirror_type = "MIR/OFF (左M)"
-            elif "MIR/MIR" in raw:
-                mirror_type = "MIR/MIR (双M)"
-            else:
-                mirror_type = "DBM"
+            mirror_type = "OFF/MIR (右M)"
         else:
-            battle_type = "DBR"
-            mirror_type = "DBR"
+            # BATTLE alone is not enough to distinguish DBR from DBM.
+            battle_type = "UNKNOWN"
+            mirror_type = "UNKNOWN"
+    if battle_type == "DBM" and dbm_marker:
+        mirror_type = dbm_markers[dbm_marker]
 
     return {
         "is_battle": is_battle,
@@ -148,4 +158,3 @@ def extract_result_gauge_all(
         "gauge": result_gauge(img, side=side, obs=obs),
         "option": result_gauge_option(img, side=side, obs=obs),
     }
-

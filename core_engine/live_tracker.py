@@ -28,7 +28,96 @@ from stream_detect import (
     extract_result_detail_all,
 )
 from stream_detect.play.play_gauge import play_cleartype_from_gauge
-from stream_detect.result.result_detail import calculate_djlevel
+from stream_detect.result.result_detail import calculate_djlevel, RESULT_CENTER_BANNER
+from stream_detect.ocr import get_text_from_obs_or_crop
+
+
+def _is_black_transition(img: np.ndarray) -> bool:
+    """Detects 1-2s black fade-out frames between PLAY / shutter / RESULT (version-agnostic)."""
+    try:
+        small = cv2.resize(img, (160, 90), interpolation=cv2.INTER_AREA)
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        return float(hsv[:, :, 2].mean()) < 22.0
+    except Exception:
+        return False
+
+
+def _resolve_result_battle_mode(
+    option: Dict[str, Any],
+    previous_type: Optional[str],
+    previous_confirmed: bool,
+    previous_mirror_type: Optional[str] = None,
+) -> Optional[tuple[str, str]]:
+    if previous_confirmed and previous_type in ("DP", "DBR", "DBM"):
+        mirror_type = previous_mirror_type or ("OFF/OFF" if previous_type == "DP" else "RAN/RAN" if previous_type == "DBR" else "OFF/MIR")
+        return previous_type, mirror_type
+
+    raw = (option.get("raw_text") or "").strip()
+    if option.get("is_battle"):
+        battle_type = option.get("battle_type")
+        if battle_type in ("DBR", "DBM"):
+            return battle_type, option.get("mirror_type") or ("RAN/RAN" if battle_type == "DBR" else "OFF/MIR")
+    elif raw and len(raw) >= 3:
+        return "DP", "OFF/OFF"
+    return None
+
+
+def _select_result_ex_score(
+    result_score: Optional[int],
+    result_pgreat: Optional[int],
+    result_great: Optional[int],
+    play_score: Optional[int],
+    play_pgreat: Optional[int],
+    play_great: Optional[int],
+    max_score: Optional[int],
+) -> tuple[Optional[int], Optional[int], Optional[int], Optional[str]]:
+    candidates = []
+    for source, score, pgreat, great in (
+        ("RESULT", result_score, result_pgreat, result_great),
+        ("PLAY", play_score, play_pgreat, play_great),
+    ):
+        if score is None or score <= 0 or (max_score and score > max_score):
+            continue
+        if source == "RESULT" and (
+            pgreat is None or great is None or pgreat * 2 + great != score
+        ):
+            continue
+        if pgreat is not None and great is not None and pgreat * 2 + great != score:
+            pgreat = great = None
+        candidates.append((score, pgreat, great, source))
+
+    if not candidates:
+        return None, None, None, None
+    return max(candidates, key=lambda candidate: candidate[0])
+
+
+def _lock_recent_result_mode(
+    battle_type: str,
+    mirror_type: str,
+    last_result: Optional[Dict[str, Any]],
+    song_key: Optional[str],
+    now: float,
+    last_update_ts: float,
+) -> tuple[str, str]:
+    if (
+        last_result
+        and song_key
+        and last_result.get("song_key") == song_key
+        and now - last_update_ts < 25.0
+    ):
+        return (
+            last_result.get("battle_type") or battle_type,
+            last_result.get("mirror_type") or mirror_type,
+        )
+    return battle_type, mirror_type
+
+
+def _is_subdigit(short_value: Optional[int], full_value: int) -> bool:
+    if short_value is None or full_value < 0:
+        return False
+    short_text, full_text = str(short_value), str(full_value)
+    return full_text.startswith(short_text) or full_text.endswith(short_text)
+
 
 class LiveState:
     IDLE = "IDLE"           # 选歌界面 / 菜单过渡
@@ -66,6 +155,15 @@ class LiveStreamTracker:
             pass
         self.last_saved_score_id: Optional[int] = None
         self.last_update_ts = time.time()
+        self.last_result_ts = 0.0
+        self.result_instance_counter = 0
+        self._decide_candidate_key: Optional[str] = None
+        self._decide_candidate_count = 0
+        self._decide_candidate_ts = 0.0
+        self._other_streak = 0
+        self._other_start_ts = 0.0
+        self._saw_black_after_play = False
+        self._saw_nonblack_after_play = False
         
         # 监听回调与事件历史
         self.listeners = []
@@ -230,10 +328,28 @@ class LiveStreamTracker:
         screen_type = detect_screen_type(img, side="2P")
 
         # =========================================================================
-        # 1. OTHER 状态 (选歌 / 投币 / 菜单 / 过场) -> 若刚结束 PLAY 且 Result 一闪而过未捕获，用 PLAY 结尾最终数据兜底落库
+        # 1. OTHER 状态 (选歌 / 投币 / 菜单 / 过场 / 重开动画 / 黑屏)
+        #    - 歌曲正常打完进结算前必有 1-2s 黑屏过渡 (_saw_black_after_play=True)；
+        #      非黑屏过场动画（关门/Retry）则代表中途死血或重开。
+        #    - 连续 >= 6 帧 (~12s) 仍未进 RESULT / DECIDE / PLAY 时才触发兜底：
+        #      * 见过黑屏过渡 -> 确认打完，保留打歌末帧真实灯（包括 H-CLEAR / EXH-CLEAR）
+        #      * 未见过黑屏过渡 -> 判定中途关门未打完，HARD / EXH 强制记 FAILED
         # =========================================================================
         if screen_type == SCREEN_OTHER:
+            if self._other_streak == 0:
+                self._other_start_ts = now
+            self._other_streak += 1
             if self.state == LiveState.PLAYING and self.current_song:
+                is_black = _is_black_transition(img)
+                if is_black:
+                    if not self._saw_nonblack_after_play:
+                        self._saw_black_after_play = True
+                else:
+                    self._saw_nonblack_after_play = True
+                elapsed_other = now - self._other_start_ts
+                # 宽限期：至少连续 10 秒（或单测离线连喂 >= 6 帧）且当前非黑屏，才触发 PLAY 兜底
+                if is_black or (elapsed_other < 10.0 and self._other_streak < 6):
+                    return self.get_status()
                 cs = self.current_song
                 sk = cs.get("song_key")
                 pg = cs.get("pgreat")
@@ -251,6 +367,8 @@ class LiveStreamTracker:
                     chart_info = self.get_chart_info(sk, diff, style="DP", is_battle=is_battle_mode)
                     tot_notes = chart_info.get("notes") or cs.get("notes")
                     play_ct = cs.get("play_clear_type") or "FAILED"
+                    if not self._saw_black_after_play and play_ct in ("H-CLEAR", "EXH-CLEAR"):
+                        play_ct = "FAILED"
                     bd, pr = cs.get("bad"), cs.get("poor")
                     mc = ((bd or 0) + (pr or 0)) if (bd is not None or pr is not None) else None
                     dj_lvl = calculate_djlevel(ex, tot_notes) or "B"
@@ -284,18 +402,32 @@ class LiveStreamTracker:
                         "slow": cs.get("slow"),
                         "played_at": frame_time_str or time.strftime("%Y-%m-%d %H:%M:%S"),
                         "saved_to_db": bool(save_to_db),
+                        "is_fallback": True,
+                        "score_source": "PLAY_FALLBACK",
                     }
+                    self.result_instance_counter += 1
+                    fallback_rec["result_instance_id"] = self.result_instance_counter
                     if save_to_db:
                         self._persist_score(fallback_rec)
                     self.last_result = fallback_rec
+                    self.last_result_ts = now
                     self._emit("song_result", fallback_rec)
 
             if self.state != LiveState.IDLE:
                 self.state = LiveState.IDLE
                 self.current_song = None
+                self._other_start_ts = 0.0
+                self._saw_black_after_play = False
+                self._saw_nonblack_after_play = False
                 self.last_update_ts = now
                 self._emit("state_idle", {"message": "正在选歌/菜单界面"})
             return self.get_status()
+
+        # 非 OTHER 画面（DECIDE / PLAY / RESULT）立即清零过场计数与黑屏标记
+        self._other_streak = 0
+        self._other_start_ts = 0.0
+        self._saw_black_after_play = False
+        self._saw_nonblack_after_play = False
 
         # =========================================================================
         # 2. DECIDE 状态 (Screen 1 选曲确认 / 进入歌曲大屏)
@@ -308,6 +440,18 @@ class LiveStreamTracker:
 
             matched = self._match_song_from_title(raw_title, raw_artist)
             if matched:
+                if (
+                    self._decide_candidate_key == matched["key"]
+                    and now - self._decide_candidate_ts <= 12.0
+                ):
+                    self._decide_candidate_count += 1
+                else:
+                    self._decide_candidate_key = matched["key"]
+                    self._decide_candidate_count = 1
+                self._decide_candidate_ts = now
+                if self._decide_candidate_count < 2:
+                    return self.get_status()
+
                 if self.state != LiveState.LOADING or (self.current_song and self.current_song.get("song_key") != matched["key"]):
                     self.state = LiveState.LOADING
                     song_key = matched["key"]
@@ -327,6 +471,7 @@ class LiveStreamTracker:
                         "dbm_tier": tiers.get("dbm"),
                         "best": best,
                         "battle_type": b_type,
+                        "battle_type_confirmed": False,
                         "enter_time": frame_time_str or time.strftime("%H:%M:%S"),
                         "status": "SONG_ENTERED"
                     }
@@ -339,12 +484,14 @@ class LiveStreamTracker:
         # =========================================================================
         if screen_type == SCREEN_PLAY:
             self.state = LiveState.PLAYING
+            self._decide_candidate_key = None
+            self._decide_candidate_count = 0
             # 游玩过程中右上角 HUD 是 100% 真实游玩曲目的最高权威，优先更新/修正曲目信息
             hud_t = play_songtitle(img, side="2P")
             hud_art = play_artist(img, side="2P")
             hud_diff = play_diffculty(img, side="2P") or (self.current_song.get("difficulty") if self.current_song else "ANOTHER")
             hud_lvl = play_level(img, side="2P")
-            matched = self._match_song_from_title(hud_t, hud_art)
+            matched = self._match_song_from_title(hud_t, hud_art, difficulty=hud_diff, level=hud_lvl)
             if matched:
                 sk = matched["key"]
                 if not self.current_song or self.current_song.get("song_key") != sk:
@@ -366,6 +513,7 @@ class LiveStreamTracker:
                         "dbm_tier": None if is_normal_dp else tiers.get("dbm"),
                         "best": best,
                         "battle_type": b_type,
+                        "battle_type_confirmed": is_normal_dp,
                         "enter_time": frame_time_str or time.strftime("%H:%M:%S"),
                         "status": "SONG_ENTERED"
                     }
@@ -384,6 +532,8 @@ class LiveStreamTracker:
                     self.current_song["dbr_tier"] = None
                     self.current_song["dbm_tier"] = None
                     self._emit("song_playing", self.current_song)
+                if self.current_song:
+                    self.current_song["battle_type_confirmed"] = True
 
             # 提取打歌即时血条类型、血量百分比与 EX 分数
             gp = play_gaugepercent(img)
@@ -421,29 +571,26 @@ class LiveStreamTracker:
         # =========================================================================
         if screen_type == SCREEN_RESULT:
             prev_b_type = (self.current_song.get("battle_type") if self.current_song else None)
-            b_type = prev_b_type or self.active_battle_mode or "DBR"
-
             sd_song = extract_result_song_all(img)
             sd_gauge_opt = result_gauge_option(img, side="2P")
             raw_opt = (sd_gauge_opt.get("raw_text") or "").strip()
-            if sd_gauge_opt.get("is_battle"):
-                b_type = sd_gauge_opt.get("battle_type", b_type)
-                m_type = sd_gauge_opt.get("mirror_type", "RAN/RAN" if b_type == "DBR" else "OFF/MIR")
-                m_desc = raw_opt
-                self.active_battle_mode = b_type
-            elif raw_opt and len(raw_opt) >= 3:
-                # USE OPTION 栏清晰可读但不含 BATTLE（如普通 DP / SP），强制判定非对战，不沿用旧模式
-                b_type = "DP"
-                m_type = "OFF/OFF"
-                m_desc = raw_opt
-            elif prev_b_type == "DP":
-                b_type = "DP"
-                m_type = "OFF/OFF"
-                m_desc = raw_opt or "普通 DP"
-            else:
-                m_type = "RAN/RAN" if b_type == "DBR" else "OFF/MIR"
-                m_desc = raw_opt or f"BATTLE, {m_type}"
-
+            resolved_mode = _resolve_result_battle_mode(
+                sd_gauge_opt,
+                prev_b_type,
+                bool(self.current_song and self.current_song.get("battle_type_confirmed")),
+                self.current_song.get("mirror_type") if self.current_song else None,
+            )
+            if resolved_mode is None:
+                return self.get_status()
+            b_type, m_type = resolved_mode
+            m_desc = raw_opt or (self.current_song.get("mirror_desc") if self.current_song else None) or (
+                "普通 DP" if b_type == "DP" else f"BATTLE, {m_type}"
+            )
+            if self.current_song:
+                self.current_song["battle_type"] = b_type
+                self.current_song["battle_type_confirmed"] = True
+                self.current_song["mirror_type"] = m_type
+                self.current_song["mirror_desc"] = m_desc
             is_battle_mode = b_type in ["DBR", "DBM"]
 
             # 曲名与难度优先继承进入歌曲时的确切判定
@@ -454,6 +601,21 @@ class LiveStreamTracker:
                 if m_s:
                     song_key = m_s["key"]
                     song_title = m_s["title"]
+
+            b_type, m_type = _lock_recent_result_mode(
+                b_type, m_type, self.last_result, song_key, now, self.last_result_ts
+            )
+            m_desc = raw_opt or (
+                self.last_result.get("mirror_desc") if self.last_result
+                and self.last_result.get("song_key") == song_key else None
+            ) or m_desc
+            if self.current_song and self.current_song.get("song_key") == song_key:
+                self.current_song["battle_type"] = b_type
+                self.current_song["mirror_type"] = m_type
+                self.current_song["mirror_desc"] = m_desc
+            is_battle_mode = b_type in ["DBR", "DBM"]
+            if sd_gauge_opt.get("is_battle") and is_battle_mode:
+                self.active_battle_mode = b_type
 
             difficulty = (self.current_song.get("difficulty") if self.current_song else None) or sd_song.get("difficulty") or "ANOTHER"
 
@@ -489,27 +651,14 @@ class LiveStreamTracker:
             p_fa = cs.get("fast")
             p_sl = cs.get("slow")
 
-            # 1. 不变量自动校验 EX == 2 * PG + GR（防止 Result 漏读前/后位覆盖掉正确的 Play 终盘值，如 SHION PG 1560 -> 91）
-            def _is_subdigit(short_v: Optional[int], full_v: int) -> bool:
-                if short_v is None or full_v < 0:
-                    return False
-                s_s, f_s = str(short_v), str(full_v)
-                return f_s.startswith(s_s) or f_s.endswith(s_s)
-
-            res_ex_ok = (r_ex is not None and r_pg is not None and r_gr is not None and r_pg * 2 + r_gr == r_ex)
-            play_ex_ok = (p_ex is not None and p_pg is not None and p_gr is not None and p_pg * 2 + p_gr == p_ex)
-
-            if res_ex_ok and (not play_ex_ok or r_ex >= p_ex):
-                ex_score, pgreat, great = r_ex, r_pg, r_gr
-            elif play_ex_ok and (not res_ex_ok or p_ex > (r_ex or 0)):
-                ex_score, pgreat, great = p_ex, p_pg, p_gr
-            else:
-                pgreat = r_pg if (r_pg is not None and (p_pg is None or r_pg >= p_pg)) else p_pg
-                great = r_gr if (r_gr is not None and (p_gr is None or r_gr >= p_gr)) else p_gr
-                if pgreat is not None and great is not None:
-                    ex_score = pgreat * 2 + great
-                else:
-                    ex_score = r_ex or p_ex
+            # Use the highest bounded score seen in RESULT or PLAY; the live HUD
+            # score remains a fallback even when its judge counters are unreadable.
+            max_score = (tot_notes * 2) if tot_notes and tot_notes > 0 else None
+            ex_score, pgreat, great, score_source = _select_result_ex_score(
+                r_ex, r_pg, r_gr, p_ex, p_pg, p_gr, max_score
+            )
+            if ex_score is None or ex_score <= 50:
+                return self.get_status()
 
             # 单调性防截断：游玩过程中 GOOD/BAD/POOR/CB 只增不减，Result 读数不可能小于 Play 终盘读数
             good = r_gd if (r_gd is not None and (p_gd is None or r_gd >= p_gd)) else p_gd
@@ -596,6 +745,8 @@ class LiveStreamTracker:
                     "dbr_tier": tiers.get("dbr"),
                     "dbm_tier": tiers.get("dbm"),
                     "ex_score": ex_score,
+                    "score_source": score_source,
+                    "play_session_id": self.current_song.get("enter_time") if self.current_song else None,
                     "score_rate": score_rate,
                     "dj_level": dj_level,
                     "true_lamp": true_lamp,
@@ -620,8 +771,14 @@ class LiveStreamTracker:
                 is_same_song_anim = (
                     self.last_result is not None and
                     self.last_result.get("song_key") == song_key and
-                    (now - self.last_update_ts) < 25.0
+                    (now - self.last_result_ts) < 25.0
                 )
+
+                if is_same_song_anim:
+                    result_record["result_instance_id"] = self.last_result.get("result_instance_id")
+                else:
+                    self.result_instance_counter += 1
+                    result_record["result_instance_id"] = self.result_instance_counter
 
                 if is_same_song_anim:
                     # 同一局结算画面（数字滚动或判定后出）：就地更新上一条入库记录，杜绝连发多条
@@ -629,19 +786,27 @@ class LiveStreamTracker:
                     if save_to_db and self.last_saved_score_id:
                         self._update_persisted_score(self.last_saved_score_id, self.last_result)
                     self.last_update_ts = now
+                    self.last_result_ts = now
                     self._emit("song_result", self.last_result)
                 else:
                     if save_to_db:
                         self._persist_score(result_record)
                     self.last_result = result_record
                     self.last_update_ts = now
+                    self.last_result_ts = now
                     self._emit("song_result", result_record)
 
             return self.get_status()
 
         return self.get_status()
 
-    def _match_song_from_title(self, raw_title: str, raw_artist: str = "") -> Optional[Dict[str, Any]]:
+    def _match_song_from_title(
+        self,
+        raw_title: str,
+        raw_artist: str = "",
+        difficulty: Optional[str] = None,
+        level: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
         """从曲名（含 HUD 滚动长曲名局部窗口）与作曲家精准/前缀/模糊关联数据库曲目信息."""
         STOPWORDS = {
             'YOU', 'FOR', 'NOW', 'ALL', 'THE', 'END', 'OUT', 'OFF', 'AND', 'NOT', 
@@ -710,14 +875,17 @@ class LiveStreamTracker:
 
             # 2. 前缀/子串/滚动跑马灯匹配（同样优先现役 AC 街机版）
             cur.execute(
-                """SELECT key, title, artist FROM songs
-                   ORDER BY EXISTS(SELECT 1 FROM charts c WHERE c.song_key = songs.key AND c.in_ac = 1) DESC"""
+                """SELECT s.key, s.title, s.artist,
+                          (SELECT c.level FROM charts c WHERE c.song_key = s.key AND c.style = 'SP' AND c.difficulty = ? LIMIT 1) AS sp_lvl
+                   FROM songs s
+                   ORDER BY EXISTS(SELECT 1 FROM charts c WHERE c.song_key = s.key AND c.in_ac = 1) DESC""",
+                (difficulty or "ANOTHER",),
             )
             all_songs = cur.fetchall()
             conn.close()
 
             if len(t_norm) >= 4:
-                for sk, stitle, sartist in all_songs:
+                for sk, stitle, sartist, sp_lvl in all_songs:
                     st_norm = _norm(stitle)
                     if not st_norm:
                         continue
@@ -731,11 +899,11 @@ class LiveStreamTracker:
                         if art_norm and len(art_norm) >= 3 and art_norm in _norm(sartist):
                             return {"key": sk, "title": stitle, "artist": sartist}
 
-            # 3. 模糊匹配 (支持完整标题以及长标题的滚动窗口 + artist 辅助校验)
+            # 3. 模糊匹配 (支持完整标题以及长标题的滚动窗口 + artist 与难度等级交叉校验)
             import difflib
             best_score = 0.0
             best_song = None
-            for sk, stitle, sartist in all_songs:
+            for sk, stitle, sartist, sp_lvl in all_songs:
                 st_norm = _norm(stitle)
                 if not st_norm:
                     continue
@@ -754,6 +922,12 @@ class LiveStreamTracker:
                     art_ratio = difflib.SequenceMatcher(None, art_norm, _norm(sartist)).ratio()
                     if art_ratio >= 0.70:
                         ratio += 0.12
+                # 等级交叉校验：防止 Xb10r (H ☆10) 误漂移到 IXION (H ☆8) 这类同长度相似曲名
+                if level is not None and sp_lvl is not None:
+                    if sp_lvl == level:
+                        ratio += 0.15
+                    elif abs(sp_lvl - level) >= 2:
+                        ratio -= 0.35
                 if ratio > best_score:
                     best_score = ratio
                     best_song = (sk, stitle, sartist)
