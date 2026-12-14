@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>IIDXDOG OBS Dock</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐾</text></svg>">
+  <style>
+    :root {
+      --bg: #0a0e1a;
+      --card: #12182b;
+      --border: rgba(148, 163, 184, 0.18);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --cyan: #38bdf8;
+      --gold: #fcd34d;
+      --green: #34d399;
+      --red: #f87171;
+      --pink: #f43f5e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 10px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      font-weight: 900;
+      font-size: 15px;
+      letter-spacing: 0.4px;
+    }
+    .brand .iidx { font-style: italic; color: #fff; }
+    .brand .dog { color: var(--gold); margin-left: 3px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: rgba(148, 163, 184, 0.14);
+      color: var(--muted);
+    }
+    .pill.ok { background: rgba(52, 211, 153, 0.16); color: var(--green); }
+    .pill.play { background: rgba(252, 211, 77, 0.18); color: var(--gold); }
+    .pill.res { background: rgba(56, 189, 248, 0.18); color: var(--cyan); }
+    .pill.err { background: rgba(248, 113, 113, 0.18); color: var(--red); }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      margin-bottom: 10px;
+    }
+    .row { display: flex; gap: 6px; align-items: center; margin-bottom: 7px; }
+    .row:last-child { margin-bottom: 0; }
+    label { font-size: 11px; color: var(--muted); display: block; margin-bottom: 3px; }
+    input, select {
+      width: 100%;
+      background: #090d18;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12px;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: var(--cyan); }
+    .col { flex: 1; min-width: 0; }
+
+    .btn {
+      width: 100%;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-weight: 800;
+      font-size: 13px;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    .btn:hover { opacity: 0.9; }
+    .btn-primary { background: linear-gradient(135deg, #0ea5e9, #38bdf8); color: #06101f; }
+    .btn-stop { background: linear-gradient(135deg, #e11d48, #f43f5e); color: #fff; }
+    .btn-sm {
+      width: auto;
+      padding: 4px 8px;
+      font-size: 11px;
+      background: rgba(255,255,255,0.08);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .hud-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .hud-box {
+      background: rgba(0, 0, 0, 0.28);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 8px;
+    }
+    .hud-k { font-size: 10px; color: var(--muted); text-transform: uppercase; }
+    .hud-v { font-size: 13px; font-weight: 800; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .preview-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #05070e;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      display: none;
+      margin-top: 6px;
+    }
+    .preview-wrap img { width: 100%; height: 100%; object-fit: contain; display: block; }
+
+    .log-box {
+      max-height: 220px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .log-item {
+      padding: 5px 7px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.03);
+      border-left: 3px solid var(--border);
+      word-break: break-word;
+    }
+    .log-item.ok { border-left-color: var(--green); }
+    .log-item.info { border-left-color: var(--cyan); }
+    .log-item.warn { border-left-color: var(--gold); }
+    .log-item.err { border-left-color: var(--red); }
+    .log-t { color: var(--muted); margin-right: 5px; }
+    .user-bar {
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .user-bar strong { color: var(--cyan); }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div class="brand"><span class="iidx">IIDX</span><span class="dog">DOG</span> <span style="font-size:11px; color:var(--muted); font-weight:600;">OBS 内录推分 v11</span></div>
+    <span id="conn-pill" class="pill">未连接</span>
+  </div>
+
+  <div class="user-bar">
+    <span id="user-label">正在检查账号...</span>
+    <span id="push-count" style="color:var(--green); font-weight:700;">已推 0 曲</span>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div class="col" style="flex: 1.5;">
+        <label>OBS WebSocket 地址</label>
+        <input id="ws-url" type="text" value="ws://127.0.0.1:4455">
+      </div>
+      <div class="col">
+        <label>密码 (无则留空)</label>
+        <input id="ws-pass" type="password" placeholder="可选">
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="col" style="flex: 1.5;">
+        <label>截取画面源 (默认当前主场景)</label>
+        <select id="ws-source">
+          <option value="">当前主场景 (Auto)</option>
+        </select>
+      </div>
+      <div class="col">
+        <label>玩家侧</label>
+        <select id="ws-side">
+          <option value="AUTO">自动 1P/2P</option>
+          <option value="2P">2P</option>
+          <option value="1P">1P</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="col">
+        <label>采样间隔 (秒)</label>
+        <input id="ws-interval" type="number" min="0.8" max="5" step="0.1" value="1.5">
+      </div>
+      <div class="col" style="display:flex; align-items:flex-end;">
+        <button id="toggle-preview-btn" class="btn btn-sm" style="width:100%; height:29px;" onclick="togglePreview()">显示预览画面</button>
+      </div>
+    </div>
+
+    <div style="margin-top: 8px;">
+      <button id="toggle-run-btn" class="btn btn-primary" onclick="toggleRun()">连接 OBS 并开始自动推分</button>
+    </div>
+
+    <div id="preview-wrap" class="preview-wrap">
+      <img id="preview-img" alt="OBS Frame">
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="hud-grid">
+      <div class="hud-box">
+        <div class="hud-k">当前状态</div>
+        <div id="hud-state" class="hud-v" style="color:var(--muted);">IDLE</div>
+      </div>
+      <div class="hud-box">
+        <div class="hud-k">实时血条 / 判定</div>
+        <div id="hud-gauge" class="hud-v">-</div>
+      </div>
+    </div>
+    <div class="hud-box" style="margin-bottom: 0;">
+      <div class="hud-k">最近识别结算</div>
+      <div id="hud-last" class="hud-v" style="font-size:12px; font-weight:600; color:var(--muted);">等待曲目结算...</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+      <span style="font-size:11px; font-weight:700; color:var(--muted);">推分日志</span>
+      <button class="btn btn-sm" onclick="clearLogs()">清空</button>
+    </div>
+    <div id="log-box" class="log-box">
+      <div class="log-item info">就绪。请先在 OBS「工具 → WebSocket 服务器设置」勾选启用，再点击上方按钮连接。</div>
+    </div>
+  </div>
+
+  <script src="/vendor/tesseract/tesseract.min.js"></script>
+  <script src="/obs-gauge-fallback.js?v=20261129_v1"></script>
+  <script src="/local-recognition.js?v=20261128_cb_fs_v11"></script>
+  <script src="/obs-stream-engine.js?v=20261207_v12"></script>
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const STORAGE_KEY = "iidx_obs_dock_cfg_v1";
+
+    let authToken = params.get("token") || "";
+    let userId = params.get("uid") ? parseInt(params.get("uid"), 10) : null;
+    let djName = params.get("dj") || "";
+    let pushedCount = 0;
+
+    const obs = new window.ObsWsV5Client();
+    const engine = new window.DirectCapture1080pEngine();
+    let running = false;
+    let pollTimer = null;
+    let busy = false;
+    let showPreview = false;
+
+    function addLog(msg, kind = "info") {
+      const box = document.getElementById("log-box");
+      const now = new Date();
+      const ts = `${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}:${String(now.getSeconds()).padStart(2,"0")}`;
+      const el = document.createElement("div");
+      el.className = `log-item ${kind}`;
+      el.innerHTML = `<span class="log-t">[${ts}]</span>${msg}`;
+      box.prepend(el);
+      while (box.children.length > 40) box.removeChild(box.lastChild);
+    }
+
+    function clearLogs() {
+      document.getElementById("log-box").innerHTML = "";
+    }
+
+    function togglePreview() {
+      showPreview = !showPreview;
+      document.getElementById("preview-wrap").style.display = showPreview ? "block" : "none";
+      document.getElementById("toggle-preview-btn").textContent = showPreview ? "隐藏预览画面" : "显示预览画面";
+    }
+
+    function setConnPill(text, cls = "") {
+      const p = document.getElementById("conn-pill");
+      p.textContent = text;
+      p.className = `pill ${cls}`;
+    }
+
+    function loadSavedConfig() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return;
+        const cfg = JSON.parse(raw);
+        if (cfg.wsUrl) document.getElementById("ws-url").value = cfg.wsUrl;
+        if (cfg.wsPass) document.getElementById("ws-pass").value = cfg.wsPass;
+        if (cfg.side) document.getElementById("ws-side").value = cfg.side;
+        if (cfg.interval) document.getElementById("ws-interval").value = cfg.interval;
+        if (!authToken && cfg.authToken) authToken = cfg.authToken;
+        if (!userId && cfg.userId) userId = cfg.userId;
+        if (!djName && cfg.djName) djName = cfg.djName;
+      } catch (_) {}
+    }
+
+    function saveConfig() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          wsUrl: document.getElementById("ws-url").value.trim(),
+          wsPass: document.getElementById("ws-pass").value,
+          side: document.getElementById("ws-side").value,
+          interval: document.getElementById("ws-interval").value,
+          authToken,
+          userId,
+          djName
+        }));
+      } catch (_) {}
+    }
+
+    async function initAuth() {
+      loadSavedConfig();
+      if (authToken && userId) {
+        saveConfig();
+        document.getElementById("user-label").innerHTML = `推分账号: <strong>DJ ${djName || ("ID " + userId)}</strong> (Token)`;
+        return;
+      }
+      try {
+        const res = await fetch("/api/auth/me");
+        if (res.ok) {
+          const data = await res.json();
+          if (data.authenticated && data.user) {
+            userId = data.user.id;
+            djName = data.user.dj_name || data.user.username;
+            document.getElementById("user-label").innerHTML = `推分账号: <strong>DJ ${djName}</strong> (Session)`;
+            saveConfig();
+            return;
+          }
+        }
+      } catch (_) {}
+      document.getElementById("user-label").innerHTML = `<span style="color:var(--red);">未检测到登录 Token — 请从 iidx.dog 复制专属链接</span>`;
+    }
+
+    async function pushScore(rec) {
+      const payload = { ...rec, user_id: userId || 1 };
+      const headers = { "Content-Type": "application/json" };
+      if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
+      const res = await fetch("/api/scores", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload)
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body.detail || `HTTP ${res.status}`);
+      }
+      pushedCount++;
+      document.getElementById("push-count").textContent = `已推 ${pushedCount} 曲`;
+      return body;
+    }
+
+    async function pollOnce() {
+      if (!running || busy || !obs.connected) return;
+      busy = true;
+      try {
+        const src = document.getElementById("ws-source").value;
+        const side = document.getElementById("ws-side").value;
+        const dataUrl = await obs.getScreenshotDataUrl(src);
+        if (!dataUrl) return;
+        if (showPreview) {
+          document.getElementById("preview-img").src = dataUrl;
+        }
+        const out = await engine.processFrame(dataUrl, side);
+        const stateEl = document.getElementById("hud-state");
+        const gaugeEl = document.getElementById("hud-gauge");
+        if (out.state === "PLAY") {
+          const modeTag = out.play.isBattle === true ? "DB" : (out.play.isBattle === false ? "普通DP" : "检测中");
+          stateEl.textContent = `PLAY (${modeTag})`;
+          stateEl.style.color = "var(--gold)";
+          setConnPill("打歌中", "play");
+          const exPart = out.play.ex != null ? ` · EX ${out.play.ex}` : "";
+          gaugeEl.textContent = `${out.play.gaugeType.toUpperCase()} ${out.play.pct}%${exPart}`;
+          if (out.play.song) {
+            const s = out.play.song;
+            document.getElementById("hud-last").textContent = `打歌中: ${s.title} (${s.difficulty[0]} ☆${s.level})`;
+            document.getElementById("hud-last").style.color = "var(--gold)";
+          }
+        } else if (out.state === "RESULT") {
+          stateEl.textContent = "RESULT (结算)";
+          stateEl.style.color = "var(--cyan)";
+          setConnPill("结算识别", "res");
+          if (out.result) {
+            const r = out.result;
+            gaugeEl.textContent = `${r.true_lamp} · EX ${r.score}`;
+            document.getElementById("hud-last").textContent = `${r.title} (${r.difficulty[0]}) · ${r.battle_type} · ${r.score} · ${r.true_lamp}`;
+            document.getElementById("hud-last").style.color = "var(--text)";
+            try {
+              await pushScore(r);
+              addLog(`已入库：<strong>${r.title}</strong> (${r.difficulty[0]}) · ${r.battle_type} · EX ${r.score} · ${r.true_lamp}`, "ok");
+            } catch (err) {
+              addLog(`推送失败 (${r.title})：${err.message}`, "err");
+            }
+          } else if (out.skipped) {
+            addLog(`已跳过：${out.reason}`, "warn");
+          }
+        } else {
+          stateEl.textContent = "IDLE (选曲/待机)";
+          stateEl.style.color = "var(--muted)";
+          setConnPill("监听中", "ok");
+          if (out.debugWarn) addLog(out.debugWarn, "warn");
+        }
+      } catch (err) {
+        addLog(`采帧/识别异常：${err.message}`, "err");
+      } finally {
+        busy = false;
+      }
+    }
+
+    async function toggleRun() {
+      const btn = document.getElementById("toggle-run-btn");
+      if (running) {
+        running = false;
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = null;
+        obs.disconnect();
+        setConnPill("已停止", "");
+        btn.textContent = "连接 OBS 并开始自动推分";
+        btn.className = "btn btn-primary";
+        addLog("已停止监听。", "info");
+        return;
+      }
+
+      if (!authToken && !userId) {
+        addLog("缺少推分账号 Token，请从 iidx.dog「OBS 插件推分」页复制带 Token 的专属链接。", "err");
+        return;
+      }
+
+      saveConfig();
+      let wsUrl = document.getElementById("ws-url").value.trim();
+      if (!wsUrl) wsUrl = "ws://127.0.0.1:4455";
+      if (!/^wss?:\/\//i.test(wsUrl)) wsUrl = `ws://${wsUrl}`;
+      if (!/:\d+(\/|$)/.test(wsUrl.replace(/^wss?:\/\//i, ""))) wsUrl = `${wsUrl}:4455`;
+      document.getElementById("ws-url").value = wsUrl;
+      if (window.location.protocol === "https:" && /^ws:\/\//i.test(wsUrl) && !/^ws:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/i.test(wsUrl)) {
+        addLog("提示：HTTPS 面板下浏览器仅允许连接本机 ws://127.0.0.1:4455（局域网 IP 会被安全策略拦截），请改回 ws://127.0.0.1:4455。", "warn");
+      }
+      const wsPass = document.getElementById("ws-pass").value;
+      const intervalMs = Math.max(800, Math.round(parseFloat(document.getElementById("ws-interval").value || "1.5") * 1000));
+
+      btn.disabled = true;
+      setConnPill("连接中...", "warn");
+      try {
+        await obs.connect(wsUrl, wsPass);
+        const info = await obs.getSources();
+        const sel = document.getElementById("ws-source");
+        const prevVal = sel.value;
+        sel.innerHTML = `<option value="">当前主场景 (${info.currentScene || "Auto"})</option>`;
+        for (const s of info.scenes) {
+          sel.innerHTML += `<option value="${s.replace(/"/g, "&quot;")}">[场景] ${s}</option>`;
+        }
+        for (const inp of info.inputs) {
+          sel.innerHTML += `<option value="${inp.replace(/"/g, "&quot;")}">[源] ${inp}</option>`;
+        }
+        if (prevVal) sel.value = prevVal;
+
+        running = true;
+        setConnPill("监听中", "ok");
+        btn.textContent = "停止监听";
+        btn.className = "btn btn-stop";
+        addLog(`已连接 OBS (${wsUrl})，每 ${(intervalMs / 1000).toFixed(1)}s 采样 1080p 画面。`, "ok");
+        pollOnce();
+        pollTimer = setInterval(pollOnce, intervalMs);
+      } catch (err) {
+        setConnPill("连接失败", "err");
+        addLog(err.message, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    obs.onStatus = (st, reason) => {
+      if (st === "disconnected" && running) {
+        running = false;
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = null;
+        setConnPill("已断开", "err");
+        const btn = document.getElementById("toggle-run-btn");
+        btn.textContent = "连接 OBS 并开始自动推分";
+        btn.className = "btn btn-primary";
+        addLog(`OBS 连接断开：${reason}`, "err");
+      }
+    };
+
+    initAuth();
+  </script>
+</body>
+</html>
