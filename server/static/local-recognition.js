@@ -186,12 +186,23 @@
     const height = y2 - y1;
     return {
       text: result.data.text || "",
-      lines: getBlockLines(result.data).map((line) => ({
-        text: cleanText(line.text),
-        x: (x1 + ((line.bbox.x0 + line.bbox.x1) / 2) / scale) / canvas.width,
-        y: (y1 + ((line.bbox.y0 + line.bbox.y1) / 2) / scale) / canvas.height,
-        confidence: line.confidence
-      })).filter((line) => line.text && width > 0 && height > 0)
+      lines: getBlockLines(result.data).map((line) => {
+        const yOff = line.bbox.y0 >= ch + 18 ? (ch + 24) : 12;
+        const nx0 = (x1 + (line.bbox.x0 - 12) / scale) / canvas.width;
+        const nx1 = (x1 + (line.bbox.x1 - 12) / scale) / canvas.width;
+        const ny0 = (y1 + (line.bbox.y0 - yOff) / scale) / canvas.height;
+        const ny1 = (y1 + (line.bbox.y1 - yOff) / scale) / canvas.height;
+        return {
+          text: cleanText(line.text),
+          x: (nx0 + nx1) / 2,
+          y: (ny0 + ny1) / 2,
+          x0: nx0,
+          y0: ny0,
+          x1: nx1,
+          y1: ny1,
+          confidence: line.confidence
+        };
+      }).filter((line) => line.text && width > 0 && height > 0)
     };
   }
 
@@ -207,7 +218,17 @@
     const gray = new Uint8Array(w * h);
     const hist = new Uint32Array(256);
     for (let i = 0, p = 0; i < px.length; i += 4, p++) {
-      const v = mode === "cyan" ? Math.min(px[i + 1], px[i + 2]) : Math.min(px[i], px[i + 1], px[i + 2]);
+      let v;
+      if (mode === "cyan") {
+        v = Math.min(px[i + 1], px[i + 2]);
+      } else if (mode === "pure_white") {
+        const r = px[i], g = px[i + 1], b = px[i + 2];
+        const minC = Math.min(r, g, b);
+        const maxC = Math.max(r, g, b);
+        v = Math.max(0, minC - Math.round((maxC - minC) * 1.5));
+      } else {
+        v = Math.min(px[i], px[i + 1], px[i + 2]);
+      }
       gray[p] = v;
       hist[v]++;
     }
@@ -794,7 +815,10 @@
     const gx2 = gaugeBox.x2;
     const gy2 = gaugeBox.y2;
     const bw = Math.max(0.14, gx2 - gx1);
-    const vUnit = Math.min(bw * 0.965, (0.955 - gy2) / 1.92);
+    const aspect = (canvas.width && canvas.height) ? (canvas.width / canvas.height) : (4 / 3);
+    // Normalize vUnit by aspect ratio so both 4:3 phone photos (1.333 * 0.725 = 0.966)
+    // and 16:9 direct-capture screenshots (1.778 * 0.725 = 1.289) align to the exact vertical spacing!
+    const vUnit = Math.min(bw * aspect * 0.725, (0.985 - gy2) / 1.92);
     const clamp = (value) => Math.max(0, Math.min(1, value));
 
     // 1. Instant Bitmap Digit Extraction + Constraint Solver (<2ms)
@@ -926,7 +950,7 @@
         x1: clamp(gx1 + 0.10 * bw), x2: clamp(gx1 + 0.38 * bw),
         y1: clamp(poorBottomY + 0.005 * vUnit), y2: clamp(poorBottomY + 0.25 * vUnit)
       };
-      const fsm = whitenessMask(canvas, fsRect, "white");
+      const fsm = whitenessMask(canvas, fsRect, "pure_white");
       const fsStepPx = 0.055 * vUnit * canvas.height;
       const fsComps = extractRowDigitComps(fsm, Math.max(4, Math.floor(fsStepPx * 0.42)), Math.floor(fsStepPx * 1.35));
       const fsRows = groupCompsIntoRows(fsComps, fsStepPx * 0.48)
@@ -939,13 +963,33 @@
           .sort((a, b) => b.comps.reduce((s, c) => s + c.count, 0) - a.comps.reduce((s, c) => s + c.count, 0))
           .slice(0, 2)
           .sort((a, b) => a.cy - b.cy);
-        const faCands = topNumberCandidates(top2[0].boxes.map((b) => ({ grid: resizeGlyphToGrid(fsm, b), ratio: b.cw / b.ch })));
-        const slCands = topNumberCandidates(top2[1].boxes.map((b) => ({ grid: resizeGlyphToGrid(fsm, b), ratio: b.cw / b.ch })));
+        const buildRowCands = (boxes) => {
+          const allGlyphs = boxes.map((b) => ({ grid: resizeGlyphToGrid(fsm, b), ratio: b.cw / b.ch }));
+          const merged = new Map();
+          const addSet = (glyphs, penalty) => {
+            if (!glyphs.length) return;
+            for (const [val, sc] of topNumberCandidates(glyphs)) {
+              const adj = sc - penalty;
+              if (!merged.has(val) || adj > merged.get(val)) merged.set(val, adj);
+            }
+          };
+          addSet(allGlyphs, 0);
+          if (allGlyphs.length >= 2) {
+            // Also try dropping 1 stray leading/trailing glyph (e.g. colored bar or label edge)
+            addSet(allGlyphs.slice(1), 0.18);
+            addSet(allGlyphs.slice(0, -1), 0.18);
+          }
+          return Array.from(merged.entries()).sort((a, b) => b[1] - a[1]);
+        };
+        const faCands = buildRowCands(top2[0].boxes);
+        const slCands = buildRowCands(top2[1].boxes);
         if (great != null && good != null) {
           const targetFS = great + good;
           let bestFS = null, bestFSSc = -1e9;
           for (const [fv, fsc] of faCands) {
+            if (fv < 0 || fv > targetFS) continue;
             for (const [sv, ssc] of slCands) {
+              if (sv < 0 || sv > targetFS) continue;
               if (fv + sv === targetFS && (fsc + ssc) > bestFSSc) {
                 bestFSSc = fsc + ssc;
                 bestFS = [fv, sv];
@@ -954,23 +998,47 @@
           }
           if (bestFS) {
             [fast, slow] = bestFS;
+          } else {
+            // Exact IIDX invariant: FAST + SLOW === GREAT + GOOD.
+            // If one row is valid and the other had glare/noise, derive the noisy one cleanly.
+            const validFa = faCands.filter(([v]) => v >= 0 && v <= targetFS);
+            const validSl = slCands.filter(([v]) => v >= 0 && v <= targetFS);
+            if (validSl.length && !validFa.length) {
+              slow = validSl[0][0];
+              fast = targetFS - slow;
+            } else if (validFa.length && !validSl.length) {
+              fast = validFa[0][0];
+              slow = targetFS - fast;
+            } else if (validSl.length && validFa.length) {
+              // Prefer whichever has stronger confidence (slight tie-break toward SLOW since red bar never bleeds into white)
+              if (validFa[0][1] > validSl[0][1] + 0.15) {
+                fast = validFa[0][0];
+                slow = targetFS - fast;
+              } else {
+                slow = validSl[0][0];
+                fast = targetFS - slow;
+              }
+            }
           }
+        } else {
+          if (faCands.length && faCands[0][0] <= 4000) fast = faCands[0][0];
+          if (slCands.length && slCands[0][0] <= 4000) slow = slCands[0][0];
         }
-        if (fast == null && faCands.length) fast = faCands[0][0];
-        if (slow == null && slCands.length) slow = slCands[0][0];
       }
     } catch (_) {}
 
     let comboBreak = null;
     try {
+      // COMBO BREAK digits sit to the right of the "COMBO BREAK" text (over red diagonal stripes)
+      // and extend slightly past gx2 (especially on 1P), so give generous right margin to 1.12*bw.
+      // "pure_white" mode completely suppresses the red diagonal stripes behind the digits.
       const cbRect = {
-        x1: clamp(gx1 + 0.62 * bw), x2: clamp(gx1 + 0.95 * bw),
+        x1: clamp(gx1 + 0.70 * bw), x2: clamp(gx1 + 1.12 * bw),
         y1: clamp(poorBottomY + 0.005 * vUnit), y2: clamp(poorBottomY + 0.25 * vUnit)
       };
-      const cbm = whitenessMask(canvas, cbRect, "white");
+      const cbm = whitenessMask(canvas, cbRect, "pure_white");
       const cbExpH = 0.075 * vUnit * canvas.height;
-      const cbComps = extractRowDigitComps(cbm, Math.max(5, Math.floor(cbExpH * 0.42)), Math.floor(cbExpH * 1.45))
-        .filter((c) => c.x >= cbm.w * 0.18);
+      const cbComps = extractRowDigitComps(cbm, Math.max(5, Math.floor(cbExpH * 0.38)), Math.floor(cbExpH * 1.45));
       const cbRows = groupCompsIntoRows(cbComps, cbExpH * 0.55)
         .map((r) => ({ ...r, boxes: refineRowBoxes(r.comps, cbm, 4) }))
         .filter((r) => r.boxes.length > 0);
@@ -993,7 +1061,7 @@
 
     // 2. Fast Option Bar & Clear Lamp Recognition (~50ms)
     const optRect = {
-      x1: clamp(gx1 + 0.27 * bw), y1: clamp(gy2 - 0.05 * vUnit),
+      x1: clamp(gx1 + 0.21 * bw), y1: clamp(gy2 - 0.05 * vUnit),
       x2: clamp(gx1 + 0.93 * bw), y2: clamp(gy2 + 0.14 * vUnit)
     };
     const clrRect = {
@@ -1005,15 +1073,17 @@
     const optionText = cleanText(optRec.data.text || "");
     const optUpper = optionText.toUpperCase().replace(/\s+/g, "");
 
-    const isBattle = /BATT|ATTLE|TTLE|RAN|RAIN|MIR/.test(optUpper);
-    const battleType = /RAN|RAIN|RAK/.test(optUpper) ? "DBR" : "DBM";
+    const optAlpha = optUpper.replace(/0/g, "O").replace(/1/g, "I");
+    // Strictly require BATTLE marker (with common OCR typo tolerance) so Normal DP with OFF/MIR or RAN/RAN is rejected
+    const isBattle = /BATT|BATL|BAIT|ATTLE|TTLE|8ATT|RATT/.test(optAlpha);
+    const battleType = /MIR/.test(optAlpha) ? "DBM" : (/RAN|RAIN|RAK/.test(optAlpha) ? "DBR" : "DBM");
     const mirrorType = battleType === "DBR" ? "RAN/RAN"
       : (/MIR\/?OFF/.test(optUpper) ? "MIR/OFF"
         : (/MIR\/?MIR/.test(optUpper) ? "MIR/MIR" : "OFF/MIR"));
     const mirrorDesc = mirrorType === "RAN/RAN" ? "随机 (DBR: 1P/2P RAN)"
       : (mirrorType === "MIR/OFF" ? "左M (1P MIR / 2P OFF)"
         : (mirrorType === "MIR/MIR" ? "双M (1P MIR / 2P MIR)" : "右M (1P OFF / 2P MIR)"));
-    const hasAscr = /A.?SCR|ASCR|SGR|ASC|ASCH/i.test(optUpper);
+    const hasAscr = /A.?SCR|A.?SC[IR]|ASCR|SGR|ASC|ASCH/i.test(optUpper);
 
     const isFailed = detectClearTypeFailed(canvas, clrRect);
     let displayedLamp = "A-CLEAR";
@@ -1034,7 +1104,7 @@
       x1: gauge.player_side === "2P" ? clamp(gx1 - 1.52 * bw) : clamp(gx2 + 0.16 * bw),
       y1: clamp(poorRelY + 0.005),
       x2: gauge.player_side === "2P" ? clamp(gx1 - 0.16 * bw) : clamp(gx2 + 1.52 * bw),
-      y2: clamp(poorRelY + 0.155)
+      y2: clamp(poorRelY + 0.175)
     };
 
     const enBanner = await recognizeRegion(worker, canvas, songRegion, 2);
@@ -1082,6 +1152,32 @@
         : scoreRate >= 55.56 ? "B" : scoreRate >= 44.44 ? "C" : scoreRate >= 33.33 ? "D"
           : scoreRate >= 22.22 ? "E" : "F");
 
+    // Compute exact overlay anchor from OCR line bboxes (artist row directly above ANOTHER/HYPER)
+    let overlayAnchor = null;
+    try {
+      const validLines = songLines.filter((l) => l && l.y1 > l.y0 && l.x1 > l.x0);
+      const diffLine =
+        validLines.find((l) => /(ANOTHER|HYPER|NORMAL|LEGGENDARIA|BEGINNER)/i.test(l.text)) ||
+        validLines.find((l) => /NOTES/i.test(l.text));
+      if (diffLine) {
+        const diffH = Math.max(0.012, diffLine.y1 - diffLine.y0);
+        // Artist line sits immediately above diffLine (closest line above diffLine.y0 within ~2.4*diffH)
+        const aboveDiff = validLines
+          .filter((l) => l.y < diffLine.y0 - diffH * 0.15 && l.y >= diffLine.y0 - diffH * 2.5 &&
+            !/(ANOTHER|HYPER|NORMAL|LEGGENDARIA|BEGINNER|NOTES)/i.test(l.text))
+          .sort((a, b) => b.y - a.y);
+        const artistLine = aboveDiff.length ? aboveDiff[0] : null;
+        overlayAnchor = {
+          diff_x0: diffLine.x0,
+          diff_y0: diffLine.y0,
+          diff_y1: diffLine.y1,
+          artist_x0: artistLine ? artistLine.x0 : null,
+          artist_y0: artistLine ? artistLine.y0 : null,
+          artist_y1: artistLine ? artistLine.y1 : null
+        };
+      }
+    } catch (_) {}
+
     return {
       success: Boolean(isBattle && matched.match && exScore != null && exScore >= 300 && checksumPassed),
       is_iidx_result: true,
@@ -1119,6 +1215,7 @@
       uploaded_file: "local://device",
       auto_saved: false,
       client_gauge: gauge,
+      overlay_anchor: overlayAnchor,
       debug_messages: [
         `Option OCR：${optionText} → ${isBattle ? battleType : "未检测到 BATTLE"}`,
         `结算灯：显示 ${displayedLamp} → 真灯 ${trueLamp} (Gauge ${gauge.gauge_pct}%)`,

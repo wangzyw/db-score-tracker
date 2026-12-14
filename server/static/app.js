@@ -60,17 +60,28 @@ function setCurrentUser(id, name, isManualSpectate = false) {
 }
 
 function updateUserDisplay() {
+  const curUid = getCurrentUserId();
+  const curName = getCurrentDjName();
+  const curBtn = document.getElementById("btn-current-user");
   const nameEl = document.getElementById("display-user-name");
-  if (nameEl) nameEl.innerText = getCurrentDjName();
-
   const authTextEl = document.getElementById("auth-status-text");
   const authBtn = document.getElementById("btn-auth-status");
+
+  // Only show the secondary spectate pill when viewing a different player's profile
+  const isSpectatingOther = curUid > 0 && (!authUser || authUser.id !== curUid);
+  if (curBtn && nameEl) {
+    if (isSpectatingOther) {
+      curBtn.style.display = "inline-flex";
+      nameEl.innerText = `围观: ${curName}`;
+    } else {
+      curBtn.style.display = "none";
+    }
+  }
+
   if (authTextEl && authBtn) {
     if (authUser) {
       const editable = canEditCurrentProfile();
-      authTextEl.innerText = authUser.is_admin
-        ? `${authUser.dj_name}`
-        : (editable ? `${authUser.dj_name}` : `${authUser.dj_name} (围观)`);
+      authTextEl.innerText = `${authUser.dj_name} ▾`;
       authBtn.style.borderColor = editable ? "rgba(0, 230, 118, 0.55)" : "rgba(0, 229, 255, 0.45)";
     } else {
       authTextEl.innerText = "登录 / 注册";
@@ -394,6 +405,16 @@ async function handleLoadApiToken() {
   }
 }
 
+function handleHomeQuickUpload(files) {
+  if (!files || !files.length) return;
+  switchTab("tab-scanner");
+  if (files.length === 1) {
+    handleImageUpload(files[0]);
+  } else {
+    handleBatchImageUpload(files);
+  }
+}
+
 function renderObsPluginTab() {
   const guestBox = document.getElementById("obs-plugin-guest-box");
   const userBox = document.getElementById("obs-plugin-user-box");
@@ -417,6 +438,54 @@ function downloadObsPlugin() {
     return;
   }
   window.location.href = "/api/obs-plugin/download";
+}
+
+async function buildObsDockUrl() {
+  if (!authUser) {
+    openUserModal("auth");
+    return null;
+  }
+  const res = await fetch("/api/auth/api-token");
+  const data = await res.json();
+  if (!res.ok || !data.api_token) {
+    throw new Error(data.detail || "获取 Token 失败");
+  }
+  const q = new URLSearchParams({
+    token: data.api_token,
+    uid: String(authUser.id),
+    dj: authUser.dj_name || authUser.username || ""
+  });
+  return `${window.location.origin}/obs-dock?${q.toString()}`;
+}
+
+async function copyObsDockUrl() {
+  try {
+    const url = await buildObsDockUrl();
+    if (!url) return;
+    const el = document.getElementById("obs-dock-url-preview");
+    if (el) el.innerText = url;
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(url);
+    }
+    const btn = document.getElementById("obs-dock-copy-btn");
+    if (btn) {
+      const orig = btn.innerText;
+      btn.innerText = "已复制专属链接";
+      setTimeout(() => { btn.innerText = orig; }, 2200);
+    }
+  } catch (e) {
+    alert("复制失败: " + e.message);
+  }
+}
+
+async function openObsDockInNewTab() {
+  try {
+    const url = await buildObsDockUrl();
+    if (!url) return;
+    window.open(url, "_blank", "noopener");
+  } catch (e) {
+    alert("打开失败: " + e.message);
+  }
 }
 
 async function loadObsTabToken() {
@@ -751,11 +820,14 @@ function formatDjLevelDiff(score, maxEx) {
 
 function renderScores(scores) {
   currentScoresList = scores || [];
+  const editable = canEditCurrentProfile();
+  const actionTh = document.getElementById("scores-action-th");
+  if (actionTh) actionTh.style.display = editable ? "" : "none";
   const tbody = document.getElementById("scores-table-body");
   if (!scores || scores.length === 0) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="10" style="text-align: center; color: var(--text-muted); padding: 2rem;">
+        <td colspan="${editable ? 10 : 9}" style="text-align: center; color: var(--text-muted); padding: 2rem;">
           暂无符合筛选条件的存分记录
         </td>
       </tr>
@@ -879,9 +951,9 @@ function renderScores(scores) {
             <span>${dateStr.split(" ")[1] || ""}</span>
           </div>
         </td>
-        <td class="score-action-col">
+        ${editable ? `<td class="score-action-col">
           <button class="btn-secondary" style="padding: 0.25rem 0.55rem; font-size: 0.8rem; color: #ff5252;" onclick="deleteScore(${s.id})">删除</button>
-        </td>
+        </td>` : ""}
       </tr>
     `;
   }).join("");
@@ -900,6 +972,7 @@ function getLampBadgeClass(lamp) {
 }
 
 async function deleteScore(id) {
+  if (!canEditCurrentProfile()) return;
   if (!confirm("确定删除此条 Battle 成绩记录吗？")) return;
   try {
     await fetch(`/api/scores/${id}`, { method: "DELETE" });
@@ -1033,17 +1106,6 @@ function setupDropZone() {
   document.getElementById("btn-save-score").addEventListener("click", saveCurrentScore);
 }
 
-async function loadSampleImage(filename) {
-  try {
-    const resp = await fetch(`/uploads/${filename}`);
-    const blob = await resp.blob();
-    const file = new File([blob], filename, { type: "image/jpeg" });
-    handleImageUpload(file);
-  } catch (e) {
-    alert("加载示例图片失败: " + e);
-  }
-}
-
 // On-device Browser Canvas: Local Gauge Box Detection (supports both 2P right & 1P left) + Gauge Lower-Half Color Lamp Confirmation
 function analyzeGaugeAndMaskCanvas(canvas) {
   try {
@@ -1103,6 +1165,18 @@ function analyzeGaugeAndMaskCanvas(canvas) {
         } else {
           gap = 0;
         }
+      }
+      if ((cLast - cFirst) > Math.floor(w * 0.345)) {
+        const searchLo = Math.min(cLast, cFirst + Math.floor(w * 0.255));
+        const searchHi = Math.min(cLast, cFirst + Math.floor(w * 0.335));
+        let minVal = Infinity, bestX = searchHi;
+        for (let x = searchLo; x <= searchHi; x++) {
+          if (colHits[x] < minVal) {
+            minVal = colHits[x];
+            bestX = x;
+          }
+        }
+        cLast = bestX;
       }
     } else if (sideLabel === "2P" && cFirst >= 0 && (cLast - cFirst) > Math.floor(w * 0.345)) {
       const searchLo = Math.max(cFirst, cLast - Math.floor(w * 0.33));
@@ -1174,21 +1248,59 @@ function analyzeGaugeAndMaskCanvas(canvas) {
         }
       }
     }
+    const candGx1 = sx1 + Math.max(0, cFirst);
+    const candGx2 = sx1 + Math.max(10, cLast);
+    const candGy1 = sy1 + Math.max(0, rFirst);
+    const candGy2 = sy1 + Math.max(10, rLast);
+    const candHasGauge = activeRows >= 10 && activeCols >= 15;
+    let score = activeRows * activeCols;
+
+    // Discriminate true Gauge Box from dark-red FAILED checkerboard background:
+    // 1) Normal/Easy/Assist gauge has a dark-green lower half (bgMask === 1)
+    // 2) ALL gauges (including HARD) have the orange "USE OPTION" pill directly below the left ~28% of the box
+    if (candHasGauge && cLast > cFirst && rLast > rFirst) {
+      let lowGrn = 0, lowTot = 0;
+      const yMid = rFirst + Math.floor((rLast - rFirst) * 0.45);
+      for (let y = yMid; y <= rLast; y += 2) {
+        for (let x = cFirst; x <= cLast; x += 2) {
+          lowTot++;
+          if (bgMask[y * sw + x] === 1) lowGrn++;
+        }
+      }
+      if (lowTot > 0 && (lowGrn / lowTot) >= 0.25) score *= 2.0;
+
+      const candBw = Math.max(10, candGx2 - candGx1);
+      const ox1 = Math.max(0, candGx1);
+      const ox2 = Math.min(w, candGx1 + Math.floor(candBw * 0.28));
+      const oy1 = Math.min(h - 1, candGy2);
+      const oy2 = Math.min(h, candGy2 + Math.max(6, Math.floor(candBw * 0.14)));
+      if (ox2 > ox1 + 4 && oy2 > oy1 + 3) {
+        const opx = ctx.getImageData(ox1, oy1, ox2 - ox1, oy2 - oy1).data;
+        let orangeCnt = 0;
+        const oTot = (ox2 - ox1) * (oy2 - oy1);
+        for (let i = 0; i < opx.length; i += 4) {
+          const or = opx[i], og = opx[i + 1], ob = opx[i + 2];
+          if (or > 160 && og > 80 && og < 220 && ob < 95 && or - ob > 85) orangeCnt++;
+        }
+        if (orangeCnt / oTot >= 0.08) score *= 3.0;
+      }
+    }
+
     return {
-      hasGauge: activeRows >= 10 && activeCols >= 15,
-      score: activeRows * activeCols,
+      hasGauge: candHasGauge,
+      score,
       side: sideLabel,
-      gx1: sx1 + Math.max(0, cFirst),
-      gx2: sx1 + Math.max(10, cLast),
-      gy1: sy1 + Math.max(0, rFirst),
-      gy2: sy1 + Math.max(10, rLast)
+      gx1: candGx1,
+      gx2: candGx2,
+      gy1: candGy1,
+      gy2: candGy2
     };
   }
 
   // Check 2P right side and 1P left side
   const rightCand = scanSide(0.50, 0.98, "2P");
   const leftCand = scanSide(0.01, 0.48, "1P");
-  const best = (leftCand.hasGauge && (!rightCand.hasGauge || leftCand.score > rightCand.score * 1.15)) ? leftCand : rightCand;
+  const best = (leftCand.hasGauge && (!rightCand.hasGauge || leftCand.score > rightCand.score)) ? leftCand : rightCand;
 
   const hasGauge = best.hasGauge;
   const playerSide = best.side;
@@ -1423,6 +1535,7 @@ function analyzeGaugeAndMaskCanvas(canvas) {
   })();
 
   let gaugePct = 65;
+  let exactGaugePct = 65.0;
   if (!isHard) {
     const yScanLo = yRedTop + 2;
     const yScanHi = bh - 6;
@@ -1431,18 +1544,20 @@ function analyzeGaugeAndMaskCanvas(canvas) {
     function lineY(x) {
       let bestY = null, bestV = 60.0;
       for (let y = yScanLo; y < yScanHi; y++) {
-        if (Math.abs(y - borderY) <= lineBand) continue;
+        const nearBorder = Math.abs(y - borderY) <= lineBand;
         const i = (y * bw + x) * 4;
         const pr = boxData[i], pg = boxData[i + 1], pb = boxData[i + 2];
         const gV = pg - Math.max(pr, pb) + (pg - midGrnBg);
         const rV = pr - Math.max(pg, pb) + (pr - midRedBg);
-        if (pg >= 90 && pg - midGrnBg >= 28 && pg >= pr && pg >= pb - 5 && gV >= bestV) {
+        // Only skip the faint border divider for green/weak pixels; a bright red curve
+        // sitting right at 80% (on/just above borderY) must still be tracked!
+        if (!nearBorder && pg >= 90 && pg - midGrnBg >= 28 && pg >= pr && pg >= pb - 5 && gV >= bestV) {
           bestY = y;
           bestV = gV;
         }
         const rThr = Math.abs(kTilt) >= 0.045 ? 135 : 140;
         const rDiff = Math.abs(kTilt) >= 0.045 ? 30 : 35;
-        if (pr >= rThr && pr - midRedBg >= rDiff && rV >= bestV) {
+        if (pr >= rThr && pr - midRedBg >= rDiff && (!nearBorder || pr - Math.max(pg, pb) >= 45) && rV >= bestV) {
           bestY = y;
           bestV = rV;
         }
@@ -1461,39 +1576,88 @@ function analyzeGaugeAndMaskCanvas(canvas) {
     }
 
     let endY = null;
-    const tol = Math.max(8, bh * 0.08);
+    let endX = bw - 4;
+    const stepTol = Math.max(10, bh * 0.14);
     for (const x of xs) {
-      const nb = [];
-      for (let xx = x - 6; xx < x; xx++) {
-        if (linePts[xx] !== undefined && Math.abs(linePts[xx] - linePts[x]) <= tol) {
-          nb.push(linePts[xx]);
+      // Check stepwise continuity leftward (allows steep last-second climbs/drops to 100% or 0%
+      // without skipping back to an earlier flat valley, while still rejecting isolated 1px border noise!)
+      const chain = [linePts[x]];
+      let prevY = linePts[x];
+      for (let xx = x - 1; xx >= Math.max(0, x - 6) && chain.length < 4; xx--) {
+        if (linePts[xx] !== undefined && Math.abs(linePts[xx] - prevY) <= stepTol) {
+          chain.push(linePts[xx]);
+          prevY = linePts[xx];
         }
       }
-      if (nb.length >= 4) {
-        const vals = [linePts[x], ...nb.slice(-3)].sort((a, b) => a - b);
-        endY = (vals[Math.floor((vals.length - 1) / 2)] + vals[Math.ceil((vals.length - 1) / 2)]) / 2;
+      if (chain.length >= 3) {
+        // Use the rightmost 2-3 pixels so a steep final climb isn't pulled down by earlier points
+        const tip = chain.slice(0, Math.min(3, chain.length)).sort((a, b) => a - b);
+        endY = tip[Math.floor(tip.length / 2)];
+        endX = x;
         break;
       }
     }
 
     if (endY !== null) {
+      // Measure top red-zone edge and red/green divider AT THE EXACT SAME right-edge column (endX)
+      // so camera tilt cancels out completely (0px tilt error on 78% vs 80% ASSIST EASY borderlines!).
+      const rx1 = Math.max(0, endX - Math.max(12, Math.floor(bw * 0.08)));
+      const rx2 = Math.min(bw, endX + 4);
+      let yRedTopLocal = yRedTop;
+      let borderYLocal = borderY;
+      if (rx2 - rx1 >= 4) {
+        const rRight = new Float32Array(bh);
+        const gRight = new Float32Array(bh);
+        for (let y = 0; y < bh; y++) {
+          const rArr = [], gArr = [];
+          for (let x = rx1; x < rx2; x++) {
+            const idx = (y * bw + x) * 4;
+            rArr.push(boxData[idx]);
+            gArr.push(boxData[idx + 1]);
+          }
+          rRight[y] = medianOf(rArr);
+          gRight[y] = medianOf(gArr);
+        }
+        for (let y = 0; y < Math.floor(bh * 0.35); y++) {
+          if (rRight[y] - gRight[y] >= 18) { yRedTopLocal = y; break; }
+        }
+        for (let y = yRedTopLocal + 9; y < Math.floor(bh * 0.75); y++) {
+          if (gRight[y] > rRight[y] + 5) { borderYLocal = y; break; }
+        }
+      }
+
       const scaleBot = bh - 6;
-      const scaleTop = yRedTop;
-      gaugePct = Math.round(100 * (scaleBot - endY) / Math.max(1, scaleBot - scaleTop));
-      gaugePct = Math.max(0, Math.min(100, gaugePct));
+      const scaleTop = yRedTopLocal;
+      const localRedRatio = (borderYLocal - yRedTopLocal) / Math.max(1, bh - yRedTopLocal);
+      // Detect EASY GAUGE (red zone ~20-25% height, borderY = 80%)
+      // vs ASSIST EASY GAUGE (red zone ~40-44% height, borderY = 60%)!
+      const borderPct = Math.max(borderRatio, localRedRatio) >= 0.32 ? 60 : 80;
+      if (endY <= borderYLocal) {
+        exactGaugePct = borderPct + (100 - borderPct) * (borderYLocal - endY) / Math.max(1, borderYLocal - scaleTop);
+      } else {
+        exactGaugePct = Math.min(borderPct - 1, borderPct * (scaleBot - endY) / Math.max(1, scaleBot - borderYLocal));
+      }
+      exactGaugePct = Math.max(0, Math.min(100, exactGaugePct));
+      gaugePct = Math.round(exactGaugePct);
     }
   } else {
     gaugePct = 100;
+    exactGaugePct = 100.0;
   }
 
-  const inRedZone = !isHard && gaugePct >= 80;
+  // IIDX game rule:
+  // - EASY / NORMAL gauge (20% red zone, borderRatio < 0.32): passing (not FAILED) guarantees >= 80% -> E-CLEAR!
+  // - Only ASSIST EASY gauge (40% red zone, borderRatio >= 0.32, 60% clear line) needs curve height check (>= 79.0% -> E-CLEAR, else A-CLEAR).
+  const isAssistGauge = borderRatio >= 0.32;
+  const inRedZone = !isHard && (!isAssistGauge || exactGaugePct >= 79.0);
 
   // Quick CLEAR TYPE red-FAILED check below USE OPTION
   let isFailed = false;
   try {
     const bwNorm = Math.max(0.14, (gx2 - gx1) / w);
     const gy2Norm = gy2 / h;
-    const vUnit = Math.min(bwNorm * 0.965, (0.955 - gy2Norm) / 1.92);
+    const aspect = (w && h) ? (w / h) : (4 / 3);
+    const vUnit = Math.min(bwNorm * aspect * 0.725, (0.985 - gy2Norm) / 1.92);
     const cx1 = Math.max(0, Math.floor((gx1 / w + 0.54 * bwNorm) * w));
     const cy1 = Math.max(0, Math.floor((gy2Norm + 0.24 * vUnit) * h));
     const cx2 = Math.min(w, Math.ceil((gx1 / w + 0.90 * bwNorm) * w));
@@ -1964,7 +2128,448 @@ async function onLiveRecognized(data) {
   }, 1100);
 }
 
+let lastUploadedPhotoFile = null;
+let lastScanResultData = null;
+
+async function compressFileToJpegBlob(file, maxDim = 1440, quality = 0.82) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = reject;
+      i.src = url;
+    });
+    const ratio = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const w = Math.max(1, Math.round(img.naturalWidth * ratio));
+    const h = Math.max(1, Math.round(img.naturalHeight * ratio));
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    c.getContext("2d").drawImage(img, 0, 0, w, h);
+    return await new Promise((resolve, reject) => {
+      c.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("JPEG 压缩失败"))), "image/jpeg", quality);
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+let batchFailedItems = [];
+
+function buildOcrFeedbackMeta(data, extra = {}) {
+  const base = data ? {
+    song_key: data.song_key,
+    title: data.title,
+    difficulty: data.difficulty,
+    battle_type: data.battle_type,
+    mirror_type: data.mirror_type,
+    has_ascr: data.has_ascr,
+    is_battle: data.is_battle,
+    displayed_lamp: data.displayed_lamp,
+    true_lamp: data.true_lamp,
+    ex_score: data.ex_score,
+    pgreat: data.pgreat,
+    great: data.great,
+    good: data.good,
+    bad: data.bad,
+    poor: data.poor,
+    fast: data.fast,
+    slow: data.slow,
+    combo_break: data.combo_break,
+    gauge_pct: data.client_gauge && data.client_gauge.gauge_pct,
+    border_80_ratio: data.client_gauge && data.client_gauge.border_80_ratio,
+    player_side: data.client_gauge && data.client_gauge.player_side,
+    gauge_box: data.client_gauge && data.client_gauge.gauge_box,
+    debug_messages: data.debug_messages || [],
+  } : {};
+  return {
+    ...base,
+    ...extra,
+    viewport: `${window.screen ? window.screen.width : 0}x${window.screen ? window.screen.height : 0}`
+  };
+}
+
+async function uploadSingleBatchFailedItem(idx) {
+  const item = batchFailedItems[idx];
+  if (!item || item.uploaded) return true;
+  const cardBtn = document.getElementById(`batch-fail-fb-btn-${idx}`);
+  if (cardBtn) {
+    cardBtn.disabled = true;
+    cardBtn.innerText = "Uploading...";
+  }
+  try {
+    const blob = await compressFileToJpegBlob(item.file, 1440, 0.82);
+    const meta = buildOcrFeedbackMeta(item.data, {
+      batch_failed: true,
+      file_name: item.fileName || "",
+      fail_reason: item.reason || ""
+    });
+    const fd = new FormData();
+    fd.append("image", blob, "discrepancy.jpg");
+    fd.append("metadata", JSON.stringify(meta));
+    fd.append("note", `[batch failed] ${item.reason || ""}`.trim());
+    const res = await fetch("/api/ocr-feedback", { method: "POST", body: fd });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+    item.uploaded = true;
+    if (cardBtn) {
+      cardBtn.innerText = "✅ Uploaded";
+      cardBtn.style.color = "#34d399";
+    }
+    return true;
+  } catch (e) {
+    if (cardBtn) {
+      cardBtn.disabled = false;
+      cardBtn.innerText = "Retry upload";
+    }
+    throw e;
+  }
+}
+
+async function uploadBatchFailedDiscrepancies() {
+  const pendingIndices = batchFailedItems
+    .map((it, idx) => (!it.uploaded ? idx : -1))
+    .filter((idx) => idx >= 0);
+  if (!pendingIndices.length) return;
+
+  const btn = document.getElementById("btn-batch-ocr-feedback");
+  const statusEl = document.getElementById("batch-ocr-feedback-status");
+  if (btn) btn.disabled = true;
+  if (statusEl) {
+    statusEl.style.display = "block";
+    statusEl.style.color = "var(--text-muted)";
+  }
+
+  let okCount = 0;
+  let lastErr = "";
+  for (let i = 0; i < pendingIndices.length; i++) {
+    const idx = pendingIndices[i];
+    if (btn) btn.innerText = `Uploading ${i + 1} / ${pendingIndices.length}...`;
+    try {
+      await uploadSingleBatchFailedItem(idx);
+      okCount++;
+    } catch (e) {
+      lastErr = e.message || String(e);
+    }
+  }
+
+  const remaining = batchFailedItems.filter((it) => !it.uploaded).length;
+  if (btn) {
+    if (remaining === 0) {
+      btn.innerText = `✅ Uploaded ${batchFailedItems.length} failed photo(s)`;
+      btn.disabled = true;
+    } else {
+      btn.innerText = `📤 Retry ${remaining} remaining failed photo(s)`;
+      btn.disabled = false;
+    }
+  }
+  if (statusEl) {
+    statusEl.style.display = "block";
+    if (remaining === 0) {
+      statusEl.style.color = "#34d399";
+      statusEl.innerText = `Compressed & uploaded ${okCount} failed photo(s) for OCR tuning — thank you!`;
+    } else {
+      statusEl.style.color = "#f87171";
+      statusEl.innerText = `Uploaded ${okCount}/${pendingIndices.length}. Error: ${lastErr}`;
+    }
+  }
+}
+
+async function uploadOcrFeedback() {
+  const btn = document.getElementById("btn-ocr-feedback");
+  const statusEl = document.getElementById("ocr-feedback-status");
+  const noteEl = document.getElementById("ocr-feedback-note");
+  if (!lastUploadedPhotoFile) {
+    alert("没有可上传的图片");
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.innerText = "Compressing & uploading...";
+  }
+  try {
+    const blob = await compressFileToJpegBlob(lastUploadedPhotoFile, 1440, 0.82);
+    const meta = lastScanResultData ? {
+      song_key: lastScanResultData.song_key,
+      title: lastScanResultData.title,
+      difficulty: lastScanResultData.difficulty,
+      battle_type: lastScanResultData.battle_type,
+      mirror_type: lastScanResultData.mirror_type,
+      has_ascr: lastScanResultData.has_ascr,
+      displayed_lamp: lastScanResultData.displayed_lamp,
+      true_lamp: lastScanResultData.true_lamp,
+      ex_score: lastScanResultData.ex_score,
+      pgreat: lastScanResultData.pgreat,
+      great: lastScanResultData.great,
+      good: lastScanResultData.good,
+      bad: lastScanResultData.bad,
+      poor: lastScanResultData.poor,
+      fast: lastScanResultData.fast,
+      slow: lastScanResultData.slow,
+      combo_break: lastScanResultData.combo_break,
+      gauge_pct: lastScanResultData.client_gauge && lastScanResultData.client_gauge.gauge_pct,
+      border_80_ratio: lastScanResultData.client_gauge && lastScanResultData.client_gauge.border_80_ratio,
+      player_side: lastScanResultData.client_gauge && lastScanResultData.client_gauge.player_side,
+      debug_messages: lastScanResultData.debug_messages || [],
+      viewport: `${window.screen ? window.screen.width : 0}x${window.screen ? window.screen.height : 0}`
+    } : {};
+    const fd = new FormData();
+    fd.append("image", blob, "discrepancy.jpg");
+    fd.append("metadata", JSON.stringify(meta));
+    fd.append("note", noteEl ? noteEl.value.trim() : "");
+
+    const res = await fetch("/api/ocr-feedback", { method: "POST", body: fd });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+
+    if (btn) btn.innerText = "Uploaded — thank you!";
+    if (statusEl) {
+      statusEl.style.display = "block";
+      statusEl.style.color = "#34d399";
+      statusEl.innerText = `Compressed (${Math.round((body.image_bytes || blob.size) / 1024)} KB) & uploaded for OCR tuning.`;
+    }
+  } catch (e) {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerText = "See discrepancies? Upload so we can improve";
+    }
+    if (statusEl) {
+      statusEl.style.display = "block";
+      statusEl.style.color = "#f87171";
+      statusEl.innerText = `Upload failed: ${e.message}`;
+    }
+  }
+}
+let lastOverlayDataUrl = null;
+let lastOverlayFileName = "iidx_dog_result.jpg";
+
+async function renderTierOverlayForPhoto(file, data) {
+  const card = document.getElementById("scanner-overlay-card");
+  const imgEl = document.getElementById("scanner-overlay-preview");
+  const tierTextEl = document.getElementById("scanner-overlay-tier-text");
+  if (!card || !imgEl) return;
+
+  card.style.display = "none";
+  lastOverlayDataUrl = null;
+  if (!file || !data || !data.song_key) return;
+
+  try {
+    const q = new URLSearchParams({
+      song_key: data.song_key,
+      difficulty: data.difficulty || "ANOTHER"
+    });
+    const res = await fetch(`/api/chart-tier?${q.toString()}`);
+    if (!res.ok) return;
+    const tierInfo = await res.json();
+
+    const isDbm = (data.battle_type || "").toUpperCase() === "DBM";
+    let badgeLabel = "";
+    if (isDbm && tierInfo.dbm_label) {
+      badgeLabel = tierInfo.dbm_label.replace(/\s+/, " · ");
+    } else if (!isDbm && tierInfo.dbr_tier) {
+      badgeLabel = `DBR · ${tierInfo.dbr_tier}`;
+    } else if (tierInfo.dbr_tier) {
+      badgeLabel = `DBR · ${tierInfo.dbr_tier}`;
+    } else if (tierInfo.dbm_label) {
+      badgeLabel = tierInfo.dbm_label.replace(/\s+/, " · ");
+    }
+
+    // Do not render overlay if unclassified (未划分)
+    if (!badgeLabel) return;
+
+    const imgUrl = URL.createObjectURL(file);
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = reject;
+      i.src = imgUrl;
+    });
+    URL.revokeObjectURL(imgUrl);
+
+    const maxW = 1920;
+    const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
+    const cw = Math.round(img.naturalWidth * scale);
+    const ch = Math.round(img.naturalHeight * scale);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0, cw, ch);
+
+    // Compact badge matching artist-name height, aligned on the exact artist row directly above ANOTHER/HYPER
+    const anchor = data.overlay_anchor || null;
+    let fontSize = Math.max(12, Math.round(ch * 0.0155));
+    if (anchor && anchor.artist_y0 != null && anchor.artist_y1 != null) {
+      const artistPxH = (anchor.artist_y1 - anchor.artist_y0) * ch;
+      if (artistPxH > 8 && artistPxH < ch * 0.06) {
+        fontSize = Math.max(11, Math.min(Math.round(ch * 0.018), Math.round(artistPxH * 0.80)));
+      }
+    } else if (anchor && anchor.diff_y0 != null && anchor.diff_y1 != null) {
+      const diffPxH = (anchor.diff_y1 - anchor.diff_y0) * ch;
+      if (diffPxH > 8 && diffPxH < ch * 0.06) {
+        fontSize = Math.max(11, Math.min(Math.round(ch * 0.018), Math.round(diffPxH * 0.78)));
+      }
+    }
+    const padX = Math.max(6, Math.round(fontSize * 0.48));
+    const padY = Math.max(2, Math.round(fontSize * 0.18));
+
+    ctx.font = `800 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    // Replace hard-to-read Unicode circled digits (①-⑳) with a crisp canvas-drawn filled circle + bold numeral
+    const circledMatch = badgeLabel.match(/^(.*?)([\u2460-\u2473])(.*)$/);
+    let circledInfo = null;
+    let contentW = 0;
+    let boxH = Math.round(fontSize + padY * 2);
+    if (circledMatch) {
+      const prefix = circledMatch[1];
+      const numStr = String(circledMatch[2].charCodeAt(0) - 0x2460 + 1);
+      const suffix = circledMatch[3];
+      const prefixW = prefix ? ctx.measureText(prefix).width : 0;
+      const suffixW = suffix ? ctx.measureText(suffix).width : 0;
+      const circleR = Math.max(7, Math.round(fontSize * (numStr.length > 1 ? 0.62 : 0.56)));
+      const gap = Math.max(2, Math.round(fontSize * 0.10));
+      contentW = prefixW + (prefix ? gap : 0) + circleR * 2 + (suffix ? gap + suffixW : 0);
+      boxH = Math.max(boxH, circleR * 2 + Math.max(4, Math.round(padY * 1.5)));
+      circledInfo = { prefix, numStr, suffix, prefixW, circleR, gap };
+    } else {
+      contentW = ctx.measureText(badgeLabel).width;
+    }
+    const boxW = Math.round(contentW + padX * 2);
+
+    let bx, by;
+    if (anchor && anchor.diff_y0 != null && anchor.diff_x0 != null) {
+      const diffTopY = anchor.diff_y0 * ch;
+      const diffH = Math.max(12, (anchor.diff_y1 - anchor.diff_y0) * ch);
+      // Place vertically centered on the exact artist row
+      const artistCy = (anchor.artist_y0 != null && anchor.artist_y1 != null)
+        ? ((anchor.artist_y0 + anchor.artist_y1) * 0.5) * ch
+        : (diffTopY - diffH * 0.82);
+      by = Math.round(artistCy - boxH / 2);
+      // Keep bottom cleanly above the difficulty bar
+      if (by + boxH > diffTopY - 3) {
+        by = Math.round(diffTopY - 3 - boxH);
+      }
+      // Place horizontally over the left side of ANOTHER/HYPER, nudging left if needed to avoid artist text
+      bx = Math.round(anchor.diff_x0 * cw + Math.round(boxW * 0.05));
+      if (anchor.artist_x0 != null) {
+        const artistLeftX = anchor.artist_x0 * cw;
+        const minGap = Math.max(8, Math.round(fontSize * 0.55));
+        if (bx + boxW > artistLeftX - minGap) {
+          bx = Math.round(artistLeftX - minGap - boxW);
+        }
+      }
+    } else {
+      // Fallback using gauge geometry (artist row sits around gy2 + 1.72 * vUnit)
+      let anchorCx = cw * 0.285;
+      let anchorCy = ch * 0.858;
+      const g = data.client_gauge;
+      if (g && g.gauge_box) {
+        const gx1 = g.gauge_box.x1;
+        const gx2 = g.gauge_box.x2;
+        const gy2 = g.gauge_box.y2;
+        const bw = Math.max(0.14, gx2 - gx1);
+        const aspect = (cw && ch) ? (cw / ch) : (4 / 3);
+        const vUnit = Math.min(bw * aspect * 0.725, (0.985 - gy2) / 1.92);
+        const is2P = g.player_side !== "1P";
+        anchorCx = (is2P ? (gx1 - 1.06 * bw) : (gx2 + 0.52 * bw)) * cw;
+        anchorCy = Math.min(0.92, gy2 + 1.72 * vUnit) * ch;
+      }
+      bx = Math.round(anchorCx - boxW / 2);
+      by = Math.round(anchorCy - boxH / 2);
+    }
+
+    bx = Math.min(cw - boxW - 12, Math.max(12, bx));
+    by = Math.min(ch - boxH - 12, Math.max(12, by));
+    const radius = Math.round(boxH * 0.26);
+
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.7)";
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 2;
+
+    ctx.beginPath();
+    ctx.moveTo(bx + radius, by);
+    ctx.lineTo(bx + boxW - radius, by);
+    ctx.quadraticCurveTo(bx + boxW, by, bx + boxW, by + radius);
+    ctx.lineTo(bx + boxW, by + boxH - radius);
+    ctx.quadraticCurveTo(bx + boxW, by + boxH, bx + boxW - radius, by + boxH);
+    ctx.lineTo(bx + radius, by + boxH);
+    ctx.quadraticCurveTo(bx, by + boxH, bx, by + boxH - radius);
+    ctx.lineTo(bx, by + radius);
+    ctx.quadraticCurveTo(bx, by, bx + radius, by);
+    ctx.closePath();
+
+    ctx.fillStyle = "rgba(11, 16, 32, 0.88)";
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.lineWidth = Math.max(1.2, ch * 0.0016);
+    ctx.strokeStyle = isDbm ? "#fcd34d" : "#38bdf8";
+    ctx.stroke();
+
+    const accentColor = isDbm ? "#fcd34d" : "#38bdf8";
+    ctx.font = `800 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    ctx.fillStyle = accentColor;
+    ctx.textBaseline = "middle";
+    const midY = by + boxH / 2;
+    if (circledInfo) {
+      let curX = bx + padX;
+      if (circledInfo.prefix) {
+        ctx.textAlign = "left";
+        ctx.fillText(circledInfo.prefix, curX, midY + 0.5);
+        curX += circledInfo.prefixW + circledInfo.gap;
+      }
+      const cx = curX + circledInfo.circleR;
+      ctx.beginPath();
+      ctx.arc(cx, midY, circledInfo.circleR, 0, Math.PI * 2);
+      ctx.fillStyle = accentColor;
+      ctx.fill();
+
+      const numFont = Math.max(10, Math.round(fontSize * (circledInfo.numStr.length > 1 ? 0.74 : 0.88)));
+      ctx.font = `900 ${numFont}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.fillStyle = "#0b1020";
+      ctx.textAlign = "center";
+      ctx.fillText(circledInfo.numStr, cx, midY + 0.5);
+
+      if (circledInfo.suffix) {
+        curX += circledInfo.circleR * 2 + circledInfo.gap;
+        ctx.font = `800 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+        ctx.fillStyle = accentColor;
+        ctx.textAlign = "left";
+        ctx.fillText(circledInfo.suffix, curX, midY + 0.5);
+      }
+    } else {
+      ctx.textAlign = "left";
+      ctx.fillText(badgeLabel, bx + padX, midY + 0.5);
+    }
+    ctx.restore();
+
+    lastOverlayDataUrl = canvas.toDataURL("image/jpeg", 0.92);
+    const safeTitle = String(data.title || "result").replace(/[^a-zA-Z0-9\u3040-\u30ff\u4e00-\u9fff_-]/g, "_").slice(0, 32);
+    lastOverlayFileName = `${safeTitle}_${badgeLabel.replace(/\s+/g, "_")}.jpg`;
+
+    imgEl.src = lastOverlayDataUrl;
+    if (tierTextEl) tierTextEl.innerText = badgeLabel;
+    card.style.display = "block";
+  } catch (e) {
+    console.warn("Tier overlay generation failed:", e);
+  }
+}
+
+function downloadTierOverlayPhoto() {
+  if (!lastOverlayDataUrl) return;
+  const a = document.createElement("a");
+  a.href = lastOverlayDataUrl;
+  a.download = lastOverlayFileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
 async function handleImageUpload(file) {
+  lastUploadedPhotoFile = file;
   const loadingEl = document.getElementById("scanner-loading");
   const batchContainer = document.getElementById("scanner-batch-container");
   if (batchContainer) batchContainer.style.display = "none";
@@ -2093,6 +2698,7 @@ async function handleBatchImageUpload(fileList) {
   let skippedCount = 0;
   let doneCount = 0;
   const batchRecognizedItems = [];
+  batchFailedItems = [];
 
   const updateSummary = (inProgress = true) => {
     if (!batchSummary) return;
@@ -2144,12 +2750,18 @@ async function handleBatchImageUpload(fileList) {
                 💬 所有识别结果已在下方全部展开，您可以逐个查看判定数据，并在各曲卡片内直接输入评语与提案定级。
               </div>
             </div>
-            <div style="display: flex; gap: 0.5rem;">
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center;">
+              ${batchFailedItems.length > 0 ? `
+                <button type="button" id="btn-batch-ocr-feedback" class="btn-secondary" style="font-size: 0.8rem; padding: 0.45rem 0.9rem; border-color: rgba(255,152,0,0.6); color: #ffb74d;" onclick="uploadBatchFailedDiscrepancies()" data-no-i18n>
+                  📤 Upload ${batchFailedItems.length} failed photo(s) as discrepancies
+                </button>
+              ` : ''}
               <button type="button" class="btn-secondary" style="font-size: 0.8rem; padding: 0.45rem 0.9rem;" onclick="clearBatchScanResults()">
                 🗑️ 清空列表
               </button>
             </div>
           </div>
+          <div id="batch-ocr-feedback-status" style="display: none; font-size: 0.76rem; margin-top: 0.5rem;"></div>
           ${jumpPillsHtml}
         </div>
       `;
@@ -2186,11 +2798,16 @@ async function handleBatchImageUpload(fileList) {
         const reason = data && data.is_battle === false
           ? "非 BATTLE 模式成绩图（仅收录 DBM/DBR 双侧成绩）"
           : (data && data.title ? "未能读取有效 EX 分数" : "未能匹配到曲库谱面");
-        appendBatchSkippedCard(rawFile.name, previewUrl, reason);
+        const failIdx = batchFailedItems.length;
+        batchFailedItems.push({ file: rawFile, fileName: rawFile.name, reason, data: data || null, uploaded: false });
+        appendBatchSkippedCard(rawFile.name, previewUrl, reason, failIdx);
       }
     } catch (e) {
       skippedCount++;
-      appendBatchSkippedCard(rawFile.name, previewUrl, e.message || "上传解析失败");
+      const reason = e.message || "上传解析失败";
+      const failIdx = batchFailedItems.length;
+      batchFailedItems.push({ file: rawFile, fileName: rawFile.name, reason, data: null, uploaded: false });
+      appendBatchSkippedCard(rawFile.name, previewUrl, reason, failIdx);
       console.error("Batch recognition error:", e);
     } finally {
       doneCount++;
@@ -2284,7 +2901,7 @@ function appendBatchResultCard(data, idx) {
   }
 }
 
-function appendBatchSkippedCard(fileName, previewUrl, reason) {
+function appendBatchSkippedCard(fileName, previewUrl, reason, failIdx) {
   const batchList = document.getElementById("scanner-batch-list");
   if (!batchList) return;
 
@@ -2293,13 +2910,13 @@ function appendBatchSkippedCard(fileName, previewUrl, reason) {
   card.style.cssText = "margin-bottom: 1.2rem; border-left: 4px solid #ff5252; opacity: 0.9;";
 
   card.innerHTML = `
-    <div style="display: flex; gap: 1rem; align-items: center;">
+    <div style="display: flex; gap: 1rem; align-items: center; flex-wrap: wrap;">
       ${previewUrl ? `
         <div style="width: 80px; height: 55px; flex-shrink: 0; border-radius: 4px; overflow: hidden; background: #000; border: 1px solid var(--border-color); cursor: pointer;" onclick="openPhotoModal('${escapeHtml(previewUrl)}', '${escapeHtml(fileName)}')">
           <img src="${escapeHtml(previewUrl)}" style="width: 100%; height: 100%; object-fit: cover;" alt="Skipped photo">
         </div>
       ` : ''}
-      <div style="flex: 1;">
+      <div style="flex: 1; min-width: 160px;">
         <div style="font-weight: 700; color: #ff5252; font-size: 0.95rem;">
           ⚠️ 未能存入: ${escapeHtml(fileName || '照片')}
         </div>
@@ -2307,12 +2924,18 @@ function appendBatchSkippedCard(fileName, previewUrl, reason) {
           ${escapeHtml(reason || '未通过校验')}
         </div>
       </div>
+      ${typeof failIdx === "number" ? `
+        <button type="button" id="batch-fail-fb-btn-${failIdx}" class="btn-secondary" style="font-size: 0.75rem; padding: 0.35rem 0.65rem; white-space: nowrap;" onclick="uploadSingleBatchFailedItem(${failIdx}).catch(e => alert('Upload failed: ' + e.message))" data-no-i18n>
+          Upload discrepancy
+        </button>
+      ` : ''}
     </div>
   `;
   batchList.appendChild(card);
 }
 
 function clearBatchScanResults() {
+  batchFailedItems = [];
   const batchContainer = document.getElementById("scanner-batch-container");
   const batchList = document.getElementById("scanner-batch-list");
   const batchSummary = document.getElementById("scanner-batch-summary");
@@ -2344,7 +2967,20 @@ function renderScanResult(data) {
     return;
   }
 
+  lastScanResultData = data;
   document.getElementById("scanner-result").style.display = "block";
+  renderTierOverlayForPhoto(lastUploadedPhotoFile, data);
+
+  // Reset discrepancy feedback button for the new scan
+  const fbBtn = document.getElementById("btn-ocr-feedback");
+  const fbNote = document.getElementById("ocr-feedback-note");
+  const fbStatus = document.getElementById("ocr-feedback-status");
+  if (fbBtn) {
+    fbBtn.disabled = false;
+    fbBtn.innerText = "See discrepancies? Upload so we can improve";
+  }
+  if (fbNote) fbNote.value = "";
+  if (fbStatus) fbStatus.style.display = "none";
 
   // Reset save button and dashboard button
   const saveBtn = document.getElementById("btn-save-score");
