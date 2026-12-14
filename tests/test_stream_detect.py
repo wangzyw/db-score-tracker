@@ -7,6 +7,7 @@ import os
 import cv2
 import unittest
 import numpy as np
+from unittest.mock import patch
 
 import canvas.scaling as scaling
 import stream_detect as sd
@@ -92,6 +93,34 @@ class TestResultScreen(unittest.TestCase):
         self.assertTrue(opt["is_battle"])
         self.assertEqual(opt["battle_type"], "DBR")
         self.assertTrue(opt["has_ascr"])
+
+    @patch("stream_detect.result.result_gauge.get_text_from_obs_or_crop")
+    def test_result_gauge_option_recognizes_battle_mirror_text_without_battle_word(self, mock_ocr):
+        mock_ocr.return_value = "RAN/RAN"
+
+        opt = sd.result_gauge_option(np.zeros((1080, 1920, 3), dtype=np.uint8), side="2P")
+
+        self.assertTrue(opt["is_battle"])
+        self.assertEqual(opt["battle_type"], "DBR")
+
+    @patch("stream_detect.result.result_gauge.get_text_from_obs_or_crop")
+    def test_result_gauge_option_requires_explicit_dbm_mirror_pair(self, mock_ocr):
+        mock_ocr.return_value = "BATTLE MIRROR"
+
+        opt = sd.result_gauge_option(np.zeros((1080, 1920, 3), dtype=np.uint8), side="2P")
+
+        self.assertTrue(opt["is_battle"])
+        self.assertEqual(opt["battle_type"], "UNKNOWN")
+
+    @patch("stream_detect.result.result_gauge.get_text_from_obs_or_crop")
+    def test_result_gauge_option_recognizes_dbm_without_punctuation(self, mock_ocr):
+        mock_ocr.return_value = "BATTLE OFF MIR"
+
+        opt = sd.result_gauge_option(np.zeros((1080, 1920, 3), dtype=np.uint8), side="2P")
+
+        self.assertTrue(opt["is_battle"])
+        self.assertEqual(opt["battle_type"], "DBM")
+        self.assertEqual(opt["mirror_type"], "OFF/MIR (右M)")
 
     def test_result_detail(self):
         cleartype = sd.result_cleartype(self.img, side="2P")
