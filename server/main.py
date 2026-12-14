@@ -32,7 +32,6 @@ from pydantic import BaseModel
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(PROJECT_ROOT)
 
-from core_engine.iidx_parser import IIDXParser
 from core_engine.live_tracker import LiveStreamTracker
 from core_engine.obs_bridge import OBSAutoBridge
 from server.auth import (
@@ -82,7 +81,6 @@ STATIC_DIR = os.path.join(PROJECT_ROOT, "server", "static")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(STATIC_DIR, exist_ok=True)
 
-parser = IIDXParser(DB_PATH)
 live_tracker = LiveStreamTracker(DB_PATH)
 obs_bridge = OBSAutoBridge(live_tracker)
 
@@ -722,75 +720,6 @@ def get_song(key: str, user_id: int = Query(1)):
     conn.close()
     return song
 
-@app.post("/api/recognize")
-def recognize_image(
-    file: UploadFile = File(...),
-    client_gauge: Optional[str] = Form(None),
-    auto_save: int = Query(1),
-    user_id: int = Query(1)
-):
-    """Upload an image, run IIDX score OCR + constraint solver, and auto-save in 1 round-trip."""
-    # Ensure unique filename to prevent concurrency race conditions / overwrites during continuous scanning
-    raw_name = os.path.basename(file.filename or "score.jpg")
-    ts = int(datetime.now().timestamp() * 1000)
-    unique_filename = f"{ts}_{raw_name}"
-    temp_path = os.path.join(UPLOAD_DIR, unique_filename)
-    with open(temp_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-
-    client_gauge_info = None
-    if client_gauge:
-        try:
-            client_gauge_info = json.loads(client_gauge)
-        except Exception:
-            client_gauge_info = None
-
-    result = parser.parse_image(temp_path, client_gauge_info=client_gauge_info)
-    res_dict = result.to_dict()
-    uploaded_url = f"/uploads/{unique_filename}"
-    res_dict["uploaded_file"] = uploaded_url
-    res_dict["auto_saved"] = False
-
-    if (
-        auto_save
-        and res_dict.get("success")
-        and res_dict.get("is_battle")
-        and res_dict.get("song_key")
-        and (res_dict.get("ex_score") or 0) >= 300
-    ):
-        req = SaveScoreRequest(
-            song_key=res_dict["song_key"],
-            user_id=user_id,
-            style=res_dict.get("style") or "DP",
-            difficulty=res_dict.get("difficulty") or "ANOTHER",
-            battle_type=res_dict.get("battle_type") or "DBM",
-            mirror_type=res_dict.get("mirror_type") or "OFF/MIR",
-            mirror_desc=res_dict.get("mirror_desc"),
-            has_ascr=bool(res_dict.get("has_ascr", True)),
-            displayed_lamp=res_dict.get("displayed_lamp"),
-            true_lamp=res_dict.get("true_lamp"),
-            lamp_reason=res_dict.get("lamp_reason"),
-            dj_level=res_dict.get("dj_level") or "B",
-            score=res_dict.get("ex_score") or 0,
-            score_rate=res_dict.get("score_rate"),
-            miss_count=res_dict.get("miss_count"),
-            pgreat=res_dict.get("pgreat"),
-            great=res_dict.get("great"),
-            good=res_dict.get("good"),
-            bad=res_dict.get("bad"),
-            poor=res_dict.get("poor"),
-            fast=res_dict.get("fast"),
-            slow=res_dict.get("slow"),
-            combo_break=res_dict.get("combo_break"),
-            play_options=", ".join(res_dict.get("options") or []),
-            image_path=uploaded_url,
-        )
-        saved = save_score(req)
-        res_dict["auto_saved"] = bool(saved.get("success"))
-        res_dict["score_id"] = saved.get("score_id")
-
-    return res_dict
-
 @app.post("/api/scores")
 def save_score(req: SaveScoreRequest, request: Request):
     from core_engine.score_upsert import upsert_best_score
@@ -1057,6 +986,56 @@ def _table_cache_put(cache_key: tuple, payload: dict, request: Request):
             headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
         )
     return Response(content=raw, media_type="application/json")
+
+
+@app.get("/api/chart-tier")
+def get_chart_tier(
+    song_key: str = Query(...),
+    difficulty: str = Query("ANOTHER"),
+):
+    """Return classified DBR & DBM tier labels for a chart (null if unclassified / 未划分)."""
+    conn = get_db()
+    cur = conn.cursor()
+    diff = difficulty.strip().upper()
+
+    dbr_row = cur.execute(
+        """
+        SELECT d.tier, d.chapter
+        FROM dbr_difficulty d
+        JOIN charts c ON d.chart_id = c.id
+        WHERE d.song_key = ? AND UPPER(c.difficulty) = ? AND d.tier != '未划分'
+        ORDER BY d.tier_order ASC LIMIT 1
+        """,
+        (song_key, diff),
+    ).fetchone()
+
+    dbm_row = cur.execute(
+        """
+        SELECT d.table_name, d.tier, c.level
+        FROM dbm_difficulty d
+        JOIN charts c ON d.chart_id = c.id
+        WHERE d.song_key = ? AND UPPER(c.difficulty) = ? AND d.tier != '未划分'
+        ORDER BY d.tier_order ASC LIMIT 1
+        """,
+        (song_key, diff),
+    ).fetchone()
+    conn.close()
+
+    dbr_tier = dbr_row["tier"] if dbr_row else None
+    dbr_chapter = dbr_row["chapter"] if dbr_row else None
+    dbm_tier = dbm_row["tier"] if dbm_row else None
+    dbm_label = None
+    if dbm_row:
+        tbl = dbm_row["table_name"] or ""
+        prefix = "10DBM" if "10" in tbl else ("9DBM" if "9" in tbl else "DBM")
+        dbm_label = f"{prefix} {dbm_tier}"
+
+    return {
+        "dbr_tier": dbr_tier,
+        "dbr_chapter": dbr_chapter,
+        "dbm_tier": dbm_tier,
+        "dbm_label": dbm_label,
+    }
 
 
 @app.get("/api/chart-leaderboard")
@@ -2312,6 +2291,106 @@ def set_obs_source(source: str = Query(..., description="Target source name")):
     """Switches the OBS source to be captured and analyzed."""
     obs_bridge.set_target_source(source)
     return {"success": True, "target_source": source}
+
+OCR_FEEDBACK_DIR = os.path.join(os.path.dirname(DB_PATH), "ocr_feedback")
+_OCR_FEEDBACK_RATE: dict = {}
+
+
+@app.post("/api/ocr-feedback")
+async def upload_ocr_feedback(
+    request: Request,
+    image: UploadFile = File(...),
+    metadata: str = Form("{}"),
+    note: str = Form(""),
+):
+    """Receives a compressed discrepancy photo + local OCR JSON for model improvement."""
+    client_ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (
+        request.client.host if request.client else "unknown"
+    )
+    now_ts = datetime.now(timezone.utc).timestamp()
+    recent = [t for t in _OCR_FEEDBACK_RATE.get(client_ip, []) if now_ts - t < 3600]
+    if len(recent) >= 50:
+        raise HTTPException(status_code=429, detail="上传过于频繁，请稍后再试")
+    recent.append(now_ts)
+    _OCR_FEEDBACK_RATE[client_ip] = recent
+
+    content = await image.read()
+    if not content or len(content) > 1_600_000:
+        raise HTTPException(status_code=400, detail="图片大小无效或超过 1.5MB 限制")
+
+    os.makedirs(OCR_FEEDBACK_DIR, exist_ok=True)
+    # Keep at most 300 feedback items to bound disk usage on always-free VM
+    existing_jpgs = sorted(
+        f for f in os.listdir(OCR_FEEDBACK_DIR) if f.endswith(".jpg")
+    )
+    if len(existing_jpgs) >= 300:
+        for old_jpg in existing_jpgs[: len(existing_jpgs) - 299]:
+            base = old_jpg[:-4]
+            for ext in (".jpg", ".json"):
+                p = os.path.join(OCR_FEEDBACK_DIR, base + ext)
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    fid = f"{stamp}_{uuid.uuid4().hex[:8]}"
+    jpg_path = os.path.join(OCR_FEEDBACK_DIR, f"{fid}.jpg")
+    json_path = os.path.join(OCR_FEEDBACK_DIR, f"{fid}.json")
+
+    with open(jpg_path, "wb") as f:
+        f.write(content)
+
+    try:
+        meta_obj = json.loads(metadata) if metadata else {}
+        if not isinstance(meta_obj, dict):
+            meta_obj = {"raw": str(metadata)[:500]}
+    except Exception:
+        meta_obj = {"raw": str(metadata)[:500]}
+
+    me = get_current_user(request, DB_PATH)
+    record = {
+        "id": fid,
+        "submitted_at": datetime.now(timezone.utc).isoformat(),
+        "user_id": me["id"] if me else None,
+        "dj_name": me.get("dj_name") if me else None,
+        "note": (note or "").strip()[:300],
+        "image_bytes": len(content),
+        "user_agent": request.headers.get("user-agent", "")[:240],
+        "recognition": meta_obj,
+    }
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(record, f, ensure_ascii=False, indent=2)
+
+    return {"success": True, "id": fid, "image_bytes": len(content)}
+
+
+@app.get("/api/ocr-feedback")
+def list_ocr_feedback(request: Request, limit: int = Query(50, ge=1, le=200)):
+    """Admin-only listing of uploaded OCR discrepancy samples."""
+    require_admin(request, DB_PATH)
+    if not os.path.isdir(OCR_FEEDBACK_DIR):
+        return {"items": []}
+    files = sorted(
+        (f for f in os.listdir(OCR_FEEDBACK_DIR) if f.endswith(".json")),
+        reverse=True,
+    )[:limit]
+    items = []
+    for fn in files:
+        try:
+            with open(os.path.join(OCR_FEEDBACK_DIR, fn), "r", encoding="utf-8") as f:
+                items.append(json.load(f))
+        except Exception:
+            continue
+    return {"items": items}
+
+
+@app.get("/obs-dock")
+def serve_obs_dock():
+    """Serves the zero-install OBS Custom Browser Dock page."""
+    dock_path = os.path.join(STATIC_DIR, "obs-dock.html")
+    return FileResponse(dock_path, headers={"Cache-Control": "no-cache"})
 
 # Serve uploaded images and static frontend
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")

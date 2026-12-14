@@ -25,12 +25,12 @@
           <option value="ja">日本語</option>
           <option value="en">EN</option>
         </select>
-        <button class="user-pill-btn" onclick="openUserModal('players')" id="btn-current-user" title="切换查看的玩家主页">
-          <span class="user-pill-name" id="display-user-name">AdminDog</span>
+        <button class="user-pill-btn" onclick="openUserModal('players')" id="btn-current-user" title="切换查看的玩家主页" style="display: none;">
+          <span class="user-pill-name" id="display-user-name">Guest</span>
           <span class="user-pill-arrow">▾</span>
         </button>
-        <button class="user-pill-btn" onclick="openUserModal('auth')" id="btn-auth-status" title="登录 / 注册 / 账号设置" style="border-color: rgba(255, 215, 0, 0.45);">
-          <span id="auth-status-text">登录</span>
+        <button class="user-pill-btn" onclick="openUserModal(authUser ? 'auth' : 'auth')" id="btn-auth-status" title="登录 / 注册 / 账号设置" style="border-color: rgba(255, 215, 0, 0.45);">
+          <span id="auth-status-text">登录 / 注册</span>
         </button>
       </div>
     </div>
@@ -85,10 +85,13 @@
         <p style="color: var(--text-secondary); font-size: 0.95rem; line-height: 1.7; max-width: 720px; margin: 0 0 1.25rem 0;">
           专为 beatmania IIDX <strong>BATTLE 模式（DBR / DBM）</strong>打造的成绩追踪与难易度表平台。支持手机/电脑浏览器本地识别实拍结算图、直播流自动推分、真实血条灯（E-CLEAR / H-CLEAR / EXH-CLEAR）判定、社区定级投票与多玩家公开围观。
         </p>
+        <input type="file" id="home-camera-input" accept="image/*" capture="environment" style="display: none;" onchange="handleHomeQuickUpload(this.files); this.value='';">
+        <input type="file" id="home-upload-input" accept="image/*" multiple style="display: none;" onchange="handleHomeQuickUpload(this.files); this.value='';">
         <div style="display: flex; flex-wrap: wrap; gap: 0.65rem;">
-          <button class="btn-primary" onclick="switchTab('tab-dbr')" style="padding: 0.65rem 1.2rem;">浏览 DBR 难度表</button>
+          <button class="btn-primary" onclick="document.getElementById('home-camera-input').click()" style="padding: 0.68rem 1.25rem; font-weight: 800;">拍照存分</button>
+          <button class="btn-primary" onclick="document.getElementById('home-upload-input').click()" style="padding: 0.68rem 1.25rem; background: linear-gradient(135deg, #0ea5e9, #38bdf8); font-weight: 800;">上传成绩图</button>
+          <button class="btn-secondary" onclick="switchTab('tab-dbr')" style="padding: 0.65rem 1.15rem;">浏览 DBR 难度表</button>
           <button class="btn-secondary" onclick="switchTab('tab-dashboard')" style="padding: 0.65rem 1.15rem;">进入成绩看板</button>
-          <button class="btn-secondary" onclick="switchTab('tab-scanner')" style="padding: 0.65rem 1.15rem;">拍照本地存分</button>
           <button class="btn-secondary" onclick="openUserModal('register')" style="padding: 0.65rem 1.15rem; border-color: rgba(252,211,77,0.45); color: #fcd34d;">注册 / 认领账号</button>
         </div>
       </div>
@@ -102,16 +105,16 @@
         </div>
 
         <div class="home-feature-card" onclick="switchTab('tab-scanner')">
-          <h3 style="margin: 0 0 0.45rem 0; font-size: 1.02rem; color: var(--accent-cyan);">设备本地极速识图</h3>
+          <h3 style="margin: 0 0 0.45rem 0; font-size: 1.02rem; color: var(--accent-cyan);">拍照自动存分</h3>
           <p style="margin: 0; font-size: 0.84rem; color: var(--text-secondary); line-height: 1.55;">
-            直接在你的 iPhone / Android / 电脑浏览器本地解析 EX 分数、判定、FAST/SLOW、CB 与真实血条灯，只传轻量 JSON 上云。
+            拍下结算画面即可自动识别 EX 分数、判定、FAST/SLOW、CB 与真实通关灯，并自动叠加难易度角标方便分享。
           </p>
         </div>
 
         <div class="home-feature-card" onclick="switchTab('tab-dashboard')">
-          <h3 style="margin: 0 0 0.45rem 0; font-size: 1.02rem; color: var(--accent-cyan);">多玩家公开围观</h3>
+          <h3 style="margin: 0 0 0.45rem 0; font-size: 1.02rem; color: var(--accent-cyan);">多玩家与谱面排行</h3>
           <p style="margin: 0; font-size: 0.84rem; color: var(--text-secondary); line-height: 1.55;">
-            无需登录即可切换围观任意玩家的 DBR/DBM 成绩与灯表；登录自己账号即可编辑成绩、参与投票与获取个人 API Token。
+            随时查看全服谱面排行榜与其他玩家灯表；登录后即可管理个人成绩、参与定级投票与使用 OBS 自动推分。
           </p>
         </div>
       </div>
@@ -203,7 +206,7 @@
               <th>BP (CB)</th>
               <th>PG / GR / GD / BD / PR</th>
               <th>存分时间</th>
-              <th>操作</th>
+              <th id="scores-action-th">操作</th>
             </tr>
           </thead>
           <tbody id="scores-table-body">
@@ -637,31 +640,6 @@
             </div>
           </div>
 
-          <!-- 4 Fast Test Samples provided by user -->
-          <div style="margin-top: 1rem; background-color: var(--bg-card); border: 1px solid var(--border-color); border-radius: 8px; padding: 1rem;">
-            <div style="font-size: 0.85rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 0.6rem;">
-              ⚡ 一键加载您提供的 4 张实景机台测试图：
-            </div>
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
-              <button class="btn-secondary" style="font-size: 0.8rem; text-align: left; padding: 0.6rem;" onclick="loadSampleImage('sample_kurenai.jpg')">
-                <b>九十九ノ恋結ビ</b><br>
-                <span style="font-size: 0.7rem; color: #00e5ff;">DBM 右M / 免盘 / 等价 E-CLEAR</span>
-              </button>
-              <button class="btn-secondary" style="font-size: 0.8rem; text-align: left; padding: 0.6rem;" onclick="loadSampleImage('sample_harmony.jpg')">
-                <b>Harmony and Lovely</b><br>
-                <span style="font-size: 0.7rem; color: #ffd700;">DBM 右M / 无免盘 / 原版 E-CLEAR</span>
-              </button>
-              <button class="btn-secondary" style="font-size: 0.8rem; text-align: left; padding: 0.6rem;" onclick="loadSampleImage('sample_android.jpg')">
-                <b>And-RoiD</b><br>
-                <span style="font-size: 0.7rem; color: #ff3333;">DBM 右M / 免盘 / 真实 H-CLEAR</span>
-              </button>
-              <button class="btn-secondary" style="font-size: 0.8rem; text-align: left; padding: 0.6rem;" onclick="loadSampleImage('sample_result.jpg')">
-                <b>BRAVE OUT</b><br>
-                <span style="font-size: 0.7rem; color: #bb86fc;">DBR 随机 / 免盘 / 等价 E-CLEAR</span>
-              </button>
-            </div>
-          </div>
-
           <div class="preview-container" id="preview-wrapper" style="display: none;">
             <img id="preview-img" class="preview-img" alt="Score preview">
           </div>
@@ -757,8 +735,37 @@
             </table>
 
             <div style="display: flex; gap: 0.6rem; margin-top: 0.8rem;">
-              <button class="btn-primary" id="btn-save-score" style="flex: 1;">💾 确认并存入 Battle 成绩库</button>
-              <button class="btn-secondary" id="btn-view-dashboard" onclick="document.querySelector('[data-tab=\'tab-dashboard\']').click()" style="display: none;">📊 前往战绩面板</button>
+              <button class="btn-primary" id="btn-save-score" style="flex: 1;">确认并存入 Battle 成绩库</button>
+              <button class="btn-secondary" id="btn-view-dashboard" onclick="switchTab('tab-dashboard')" style="display: none;">前往战绩面板</button>
+            </div>
+
+            <!-- Discrepancy Feedback Upload -->
+            <div id="ocr-feedback-box" style="margin-top: 0.65rem; padding: 0.6rem 0.75rem; border-radius: 8px; background: rgba(255,255,255,0.025); border: 1px solid rgba(148,163,184,0.18); display: flex; flex-direction: column; gap: 0.45rem;">
+              <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+                <input id="ocr-feedback-note" type="text" placeholder="Optional note (e.g. should be E-CLEAR / wrong FAST)" style="flex: 1; min-width: 160px; padding: 0.38rem 0.6rem; border-radius: 6px; border: 1px solid var(--border-color); background: rgba(0,0,0,0.3); color: var(--text-primary); font-size: 0.78rem;">
+                <button class="btn-secondary" id="btn-ocr-feedback" onclick="uploadOcrFeedback()" style="font-size: 0.78rem; padding: 0.4rem 0.75rem; white-space: nowrap;" data-no-i18n>
+                  See discrepancies? Upload so we can improve
+                </button>
+              </div>
+              <div id="ocr-feedback-status" style="display: none; font-size: 0.74rem; color: var(--text-muted);"></div>
+            </div>
+
+            <!-- Tier Overlay Export Card (Shown only when chart has a classified DBR/DBM tier) -->
+            <div id="scanner-overlay-card" style="display: none; margin-top: 1rem; padding: 0.9rem; border-radius: 10px; background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(56, 189, 248, 0.35);">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.65rem;">
+                <div>
+                  <div style="font-weight: 800; font-size: 0.88rem; color: var(--accent-cyan);">
+                    难易度表角标成绩图 · <span id="scanner-overlay-tier-text" style="color: #fcd34d;">-</span>
+                  </div>
+                  <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 0.1rem;">
+                    已自动在底部难度栏旁叠加表内定级（手机可长按图片保存，或点击右侧下载）
+                  </div>
+                </div>
+                <button type="button" class="btn-primary" id="btn-download-overlay" onclick="downloadTierOverlayPhoto()" style="padding: 0.45rem 0.9rem; font-size: 0.82rem;">
+                  保存角标图片
+                </button>
+              </div>
+              <img id="scanner-overlay-preview" src="" alt="Tier Overlay Score Photo" style="width: 100%; max-height: 360px; object-fit: contain; border-radius: 8px; border: 1px solid var(--border-color); display: block; background: #000;">
             </div>
 
             <!-- Tier Voting & Comment Section after scan / save -->
@@ -777,39 +784,47 @@
     <!-- TAB: OBS STUDIO AUTO-PUSHER PLUGIN DOWNLOAD & GUIDE -->
     <section id="tab-obs-plugin" class="tab-pane">
       <div class="result-card" style="max-width: 860px; margin: 0 auto;">
-        <h2 style="margin-bottom: 0.55rem;">OBS 插件自动推分 (Local OBS Auto-Pusher)</h2>
+        <h2 style="margin-bottom: 0.55rem;">OBS 零安装停靠面板 (OBS Auto-Pusher Dock)</h2>
         <p style="color: var(--text-secondary); font-size: 0.9rem; line-height: 1.7; margin-bottom: 1.25rem;">
-          在你的本机电脑上运行此单文件 Python 插件，通过 <strong>OBS Studio 内置 WebSocket</strong> 直接读取 1080p 采集卡/游戏画面，在本机完成 7 段数码管 + 血条 + OCR 识别（macOS 自动使用 Apple Vision，Windows/Linux 自动使用 RapidOCR），每首 BATTLE（DBR / DBM）结算后自动携带个人 Token 推送到 <strong>iidx.dog</strong>，云端零算力压力。
+          直接把专属链接添加到 <strong>OBS Studio 自定义浏览器停靠窗口</strong>，无需安装 Python、无需额外装 OBS 插件，Win / Mac 通用。内嵌 <strong>1080p 内录状态机 + 像素级 7 段码 + 实时血条追踪（EXH / HARD / EASY / ASSIST）</strong>，每首 BATTLE（DBR / DBM）结算后自动推送到 <strong>iidx.dog</strong>。
         </p>
 
-        <!-- Personalized Download Card -->
+        <!-- Personalized OBS Dock Card -->
         <div style="padding: 1.15rem 1.25rem; border-radius: 12px; background: rgba(0,229,255,0.06); border: 1px solid rgba(0,229,255,0.28); margin-bottom: 1.35rem;">
           <!-- Logged Out Notice -->
           <div id="obs-plugin-guest-box">
-            <div style="font-weight: 700; color: #f8fafc; margin-bottom: 0.45rem;">登录后可一键下载已预填个人 Token 的专属插件</div>
+            <div style="font-weight: 700; color: #f8fafc; margin-bottom: 0.45rem;">登录后获取带个人 Token 的专属 OBS 停靠面板链接</div>
             <p style="font-size: 0.84rem; color: var(--text-secondary); margin: 0 0 0.85rem 0;">
-              下载的脚本会自动写入你的 <code>DJ Name</code>、<code>User ID</code> 与专属 <code>API Token</code>，下载即用无需手动改配置。
+              专属链接已内置你的 <code>DJ Name</code> 与 <code>API Token</code>，粘贴进 OBS 停靠窗口即可开播自动存分。
             </p>
             <button class="btn-primary" onclick="openUserModal('auth')" style="padding: 0.6rem 1.2rem;">登录 / 注册账号</button>
           </div>
 
-          <!-- Logged In Download Controls -->
+          <!-- Logged In Dock Controls -->
           <div id="obs-plugin-user-box" style="display: none;">
             <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.8rem; margin-bottom: 0.85rem;">
               <div>
                 <div style="font-weight: 800; font-size: 1rem; color: var(--accent-cyan);">
-                  专属插件已就绪 · DJ <span id="obs-dj-name" data-no-i18n>-</span> (ID: <span id="obs-user-id" data-no-i18n>-</span>)
+                  专属停靠面板已就绪 · DJ <span id="obs-dj-name" data-no-i18n>-</span> (ID: <span id="obs-user-id" data-no-i18n>-</span>)
                 </div>
                 <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.2rem;">
-                  脚本已内置你的个人识别 Token，请勿将下载后的文件公开分享给他人。
+                  专属链接内含个人 Token，请勿直接公开展示或分享给他人。
                 </div>
               </div>
-              <button class="btn-primary" onclick="downloadObsPlugin()" style="padding: 0.65rem 1.25rem; font-weight: 800;">
-                下载专属 OBS 插件 (.py)
-              </button>
+              <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+                <button id="obs-dock-copy-btn" class="btn-primary" onclick="copyObsDockUrl()" style="padding: 0.6rem 1.15rem; font-weight: 800;">
+                  复制专属 OBS 停靠链接
+                </button>
+                <button class="btn-secondary" onclick="openObsDockInNewTab()" style="padding: 0.6rem 1rem;">
+                  新窗口预览面板
+                </button>
+              </div>
             </div>
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; flex-wrap: wrap; padding: 0.6rem 0.75rem; border-radius: 8px; background: rgba(0,0,0,0.28); border: 1px solid var(--border-color);">
-              <code id="obs-api-token-preview" style="font-size: 0.76rem; color: #fcd34d; word-break: break-all;">API Token: 点击右侧查看或重置</code>
+            <div style="padding: 0.6rem 0.75rem; border-radius: 8px; background: rgba(0,0,0,0.28); border: 1px solid var(--border-color); margin-bottom: 0.65rem;">
+              <code id="obs-dock-url-preview" style="font-size: 0.76rem; color: #38bdf8; word-break: break-all;">点击上方「复制专属 OBS 停靠链接」自动生成并复制</code>
+            </div>
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; flex-wrap: wrap; padding: 0.5rem 0.75rem; border-radius: 8px; background: rgba(0,0,0,0.22); border: 1px solid var(--border-color);">
+              <code id="obs-api-token-preview" style="font-size: 0.74rem; color: #fcd34d; word-break: break-all;">API Token: 点击右侧查看或重置</code>
               <div style="display: flex; gap: 0.4rem;">
                 <button class="btn-secondary" onclick="loadObsTabToken()" style="font-size: 0.75rem; padding: 0.28rem 0.6rem;">查看 / 复制 Token</button>
                 <button class="btn-secondary" onclick="rotateObsTabToken()" style="font-size: 0.75rem; padding: 0.28rem 0.6rem;">重置 Token</button>
@@ -818,32 +833,34 @@
           </div>
         </div>
 
-        <!-- 3-Step Usage Guide -->
-        <h3 style="font-size: 1rem; color: #f8fafc; margin: 0 0 0.75rem 0;">使用指南（3 步上手）</h3>
-        <div style="display: grid; gap: 0.85rem;">
+        <!-- 2-Step Zero-Install Guide -->
+        <h3 style="font-size: 1rem; color: #f8fafc; margin: 0 0 0.75rem 0;">使用指南（2 步零安装上手）</h3>
+        <div style="display: grid; gap: 0.85rem; margin-bottom: 1.25rem;">
           <div style="padding: 0.9rem 1.1rem; border-radius: 10px; background: rgba(255,255,255,0.025); border: 1px solid var(--border-color);">
-            <div style="font-weight: 700; color: var(--accent-cyan); margin-bottom: 0.35rem;">第 1 步：在 OBS Studio 开启内置 WebSocket</div>
+            <div style="font-weight: 700; color: var(--accent-cyan); margin-bottom: 0.35rem;">第 1 步：开启 OBS 内置 WebSocket</div>
             <p style="margin: 0; font-size: 0.85rem; color: var(--text-secondary); line-height: 1.65;">
-              打开 OBS Studio（28 及以上版本已内置，无需额外装扩展）→ 顶部菜单 <strong>工具 (Tools) → WebSocket 服务器设置 (WebSocket Server Settings)</strong> → 勾选 <strong>启用 WebSocket 服务器</strong>（默认端口 <code>4455</code>）。
+              打开 OBS Studio（28+ 已内置，无需装扩展）→ 顶部菜单 <strong>工具 (Tools) → WebSocket 服务器设置</strong> → 勾选 <strong>启用 WebSocket 服务器</strong>（默认端口 <code>4455</code>）。
             </p>
           </div>
 
           <div style="padding: 0.9rem 1.1rem; border-radius: 10px; background: rgba(255,255,255,0.025); border: 1px solid var(--border-color);">
-            <div style="font-weight: 700; color: var(--accent-cyan); margin-bottom: 0.35rem;">第 2 步：安装 Python 依赖（仅首次需要）</div>
-            <pre style="margin: 0.4rem 0 0 0; padding: 0.7rem 0.85rem; border-radius: 8px; background: rgba(0,0,0,0.45); color: #e2e8f0; font-size: 0.8rem; overflow-x: auto;"><code>pip install obsws-python opencv-python numpy rapidocr-onnxruntime</code></pre>
-            <p style="margin: 0.45rem 0 0 0; font-size: 0.78rem; color: var(--text-muted);">
-              macOS 用户若已安装 <code>pyobjc-framework-Vision</code>，脚本会自动优先调用系统原生 Apple Vision 神经引擎。
-            </p>
-          </div>
-
-          <div style="padding: 0.9rem 1.1rem; border-radius: 10px; background: rgba(255,255,255,0.025); border: 1px solid var(--border-color);">
-            <div style="font-weight: 700; color: var(--accent-cyan); margin-bottom: 0.35rem;">第 3 步：运行插件，打歌结算自动上云</div>
-            <pre style="margin: 0.4rem 0 0 0; padding: 0.7rem 0.85rem; border-radius: 8px; background: rgba(0,0,0,0.45); color: #e2e8f0; font-size: 0.8rem; overflow-x: auto;"><code>python3 iidx_dog_obs_pusher_*.py</code></pre>
-            <p style="margin: 0.45rem 0 0 0; font-size: 0.82rem; color: var(--text-secondary); line-height: 1.6;">
-              可选参数：<code>--source "采集卡源名称"</code>（不填默认截取当前主场景）、<code>--password "OBS密码"</code>、<code>--port 4455</code>、<code>--interval 1.5</code>。首次运行会自动从 iidx.dog 缓存曲库，之后每首 DBR/DBM 结算都会在 1~2 秒内自动入库并更新灯表。
+            <div style="font-weight: 700; color: var(--accent-cyan); margin-bottom: 0.35rem;">第 2 步：添加自定义浏览器停靠窗口</div>
+            <p style="margin: 0; font-size: 0.85rem; color: var(--text-secondary); line-height: 1.65;">
+              顶部菜单 <strong>停靠窗口 (Docks) → 自定义浏览器停靠窗口 (Custom Browser Docks)</strong> → 名称填 <code>IIDXDOG</code>，URL 粘贴上方复制的专属链接 → 点击 <strong>应用</strong>。在弹出的停靠面板里点 <strong>连接 OBS 并开始自动推分</strong> 即可。
             </p>
           </div>
         </div>
+
+        <!-- Optional Legacy Python Script -->
+        <details style="padding: 0.8rem 1rem; border-radius: 10px; background: rgba(255,255,255,0.02); border: 1px solid var(--border-color);">
+          <summary style="cursor: pointer; font-weight: 700; font-size: 0.86rem; color: var(--text-secondary);">高级用户：下载 Python 命令行版脚本（支持 Apple Vision / RapidOCR）</summary>
+          <div style="margin-top: 0.85rem; font-size: 0.83rem; color: var(--text-secondary); line-height: 1.65;">
+            <p style="margin: 0 0 0.6rem 0;">如果你希望在本机用 Python 直接调用 macOS Apple Vision 或 RapidOCR，可下载独立单文件脚本：</p>
+            <button class="btn-secondary" onclick="downloadObsPlugin()" style="margin-bottom: 0.65rem; padding: 0.45rem 0.95rem;">下载 Python 版脚本 (.py)</button>
+            <pre style="margin: 0; padding: 0.65rem 0.8rem; border-radius: 8px; background: rgba(0,0,0,0.45); color: #e2e8f0; font-size: 0.78rem; overflow-x: auto;"><code>pip install obsws-python opencv-python numpy rapidocr-onnxruntime
+python3 iidx_dog_obs_pusher_*.py</code></pre>
+          </div>
+        </details>
       </div>
     </section>
 
@@ -929,9 +946,9 @@
           </div>
 
           <div style="padding: 1rem 1.15rem; border-radius: 10px; background: rgba(251,191,36,0.06); border: 1px solid rgba(251,191,36,0.22);">
-            <h3 style="color: #fcd34d; margin: 0 0 0.45rem 0; font-size: 0.98rem;">隐私与本地优先设计</h3>
+            <h3 style="color: #fcd34d; margin: 0 0 0.45rem 0; font-size: 0.98rem;">隐私保护</h3>
             <p style="margin: 0; font-size: 0.86rem; color: var(--text-secondary); line-height: 1.65;">
-              网页拍照存分默认完全在你的手机/电脑浏览器本地运行 OCR 与点阵数字解码，确认保存后仅同步成绩字段到云端；每个登录用户还可以在账号中心获取个人 <code>API Token</code>，接入本地直播监听脚本自动推送每首结算成绩。
+              所有拍照识图均在你的设备上完成，原图不会上传到服务器；确认保存后仅记录你的成绩数据，支持随时通过 OBS 插件自动同步。
             </p>
           </div>
 
@@ -1361,8 +1378,8 @@
   </div>
 
   <script src="/vendor/tesseract/tesseract.min.js"></script>
-  <script src="/local-recognition.js?v=20261128_cb_fs_v8"></script>
+  <script src="/local-recognition.js?v=20261208_169_v13"></script>
   <script src="/i18n.js?v=20261128_v3"></script>
-  <script src="/app.js?v=20261128_obs_v19"></script>
+  <script src="/app.js?v=20261208_169_v8"></script>
 </body>
 </html>
