@@ -6,6 +6,7 @@
   <title>IIDXDOG — Beatmania Battle Tracker</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='88'>🐾</text></svg>">
   <link rel="stylesheet" href="/styles.css?v=20261128_nav_v2">
+  <link rel="stylesheet" href="/obs-downloads.css?v=20261215_obs2win">
 </head>
 <body>
   <!-- Header -->
@@ -781,85 +782,87 @@
       </div>
     </section>
 
-    <!-- TAB: OBS STUDIO AUTO-PUSHER PLUGIN DOWNLOAD & GUIDE -->
+    <!-- OBS downloads: native builds are static, account-independent assets. -->
     <section id="tab-obs-plugin" class="tab-pane">
-      <div class="result-card" style="max-width: 860px; margin: 0 auto;">
-        <h2 style="margin-bottom: 0.55rem;">OBS 零安装停靠面板 (OBS Auto-Pusher Dock)</h2>
-        <p style="color: var(--text-secondary); font-size: 0.9rem; line-height: 1.7; margin-bottom: 1.25rem;">
-          直接把专属链接添加到 <strong>OBS Studio 自定义浏览器停靠窗口</strong>，无需安装 Python、无需额外装 OBS 插件，Win / Mac 通用。内嵌 <strong>1080p 内录状态机 + 像素级 7 段码 + 实时血条追踪（EXH / HARD / EASY / ASSIST）</strong>，每首 BATTLE（DBR / DBM）结算后自动推送到 <strong>iidx.dog</strong>。
-        </p>
-
-        <!-- Personalized OBS Dock Card -->
-        <div style="padding: 1.15rem 1.25rem; border-radius: 12px; background: rgba(0,229,255,0.06); border: 1px solid rgba(0,229,255,0.28); margin-bottom: 1.35rem;">
-          <!-- Logged Out Notice -->
-          <div id="obs-plugin-guest-box">
-            <div style="font-weight: 700; color: #f8fafc; margin-bottom: 0.45rem;">登录后获取带个人 Token 的专属 OBS 停靠面板链接</div>
-            <p style="font-size: 0.84rem; color: var(--text-secondary); margin: 0 0 0.85rem 0;">
-              专属链接已内置你的 <code>DJ Name</code> 与 <code>API Token</code>，粘贴进 OBS 停靠窗口即可开播自动存分。
-            </p>
-            <button class="btn-primary" onclick="openUserModal('auth')" style="padding: 0.6rem 1.2rem;">登录 / 注册账号</button>
-          </div>
-
-          <!-- Logged In Dock Controls -->
-          <div id="obs-plugin-user-box" style="display: none;">
-            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.8rem; margin-bottom: 0.85rem;">
-              <div>
-                <div style="font-weight: 800; font-size: 1rem; color: var(--accent-cyan);">
-                  专属停靠面板已就绪 · DJ <span id="obs-dj-name" data-no-i18n>-</span> (ID: <span id="obs-user-id" data-no-i18n>-</span>)
-                </div>
-                <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.2rem;">
-                  专属链接内含个人 Token，请勿直接公开展示或分享给他人。
-                </div>
-              </div>
-              <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-                <button id="obs-dock-copy-btn" class="btn-primary" onclick="copyObsDockUrl()" style="padding: 0.6rem 1.15rem; font-weight: 800;">
-                  复制专属 OBS 停靠链接
-                </button>
-                <button class="btn-secondary" onclick="openObsDockInNewTab()" style="padding: 0.6rem 1rem;">
-                  新窗口预览面板
-                </button>
-              </div>
+      <div class="result-card obs-guide">
+        <h2>OBS 自动推分插件</h2>
+        <p>在选曲画面显示 DBR / DBM 灯和评级，结算后自动同步成绩。无需 Python 或 WebSocket。</p>
+        <div class="obs-platforms">
+          <article class="obs-windows">
+            <h3>Windows x64 <small>v0.0.3 Preview</small></h3>
+            <p>构建目标：OBS Studio 33.0.3 Windows x64</p>
+            <div class="obs-actions">
+              <a class="btn-primary" href="/downloads/obs/iidx-dog-tracker-0.0.3-windows-x64-preview.zip" download>下载 Windows 预览版</a>
+              <a href="/downloads/obs/iidx-dog-tracker-0.0.3-windows-x64-preview.zip.sha256" download>SHA-256</a>
             </div>
-            <div style="padding: 0.6rem 0.75rem; border-radius: 8px; background: rgba(0,0,0,0.28); border: 1px solid var(--border-color); margin-bottom: 0.65rem;">
-              <code id="obs-dock-url-preview" style="font-size: 0.76rem; color: #38bdf8; word-break: break-all;">点击上方「复制专属 OBS 停靠链接」自动生成并复制</code>
-            </div>
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; flex-wrap: wrap; padding: 0.5rem 0.75rem; border-radius: 8px; background: rgba(0,0,0,0.22); border: 1px solid var(--border-color);">
-              <code id="obs-api-token-preview" style="font-size: 0.74rem; color: #fcd34d; word-break: break-all;">API Token: 点击右侧查看或重置</code>
-              <div style="display: flex; gap: 0.4rem;">
-                <button class="btn-secondary" onclick="loadObsTabToken()" style="font-size: 0.75rem; padding: 0.28rem 0.6rem;">查看 / 复制 Token</button>
-                <button class="btn-secondary" onclick="rotateObsTabToken()" style="font-size: 0.75rem; padding: 0.28rem 0.6rem;">重置 Token</button>
-              </div>
-            </div>
-          </div>
+            <p class="obs-notice">未经代码签名；已完成编译和链接，尚未在 Windows OBS 中实测。请勿关闭系统安全功能。若被拦截，使用下方浏览器面板。</p>
+          </article>
+          <article>
+            <h3>macOS · Windows ARM64</h3>
+            <p>其他平台可使用浏览器停靠面板自动推分。</p>
+            <button class="btn-secondary" id="obs-show-archive" aria-controls="obs-archive">打开浏览器面板指南</button>
+          </article>
         </div>
-
-        <!-- 2-Step Zero-Install Guide -->
-        <h3 style="font-size: 1rem; color: #f8fafc; margin: 0 0 0.75rem 0;">使用指南（2 步零安装上手）</h3>
-        <div style="display: grid; gap: 0.85rem; margin-bottom: 1.25rem;">
-          <div style="padding: 0.9rem 1.1rem; border-radius: 10px; background: rgba(255,255,255,0.025); border: 1px solid var(--border-color);">
-            <div style="font-weight: 700; color: var(--accent-cyan); margin-bottom: 0.35rem;">第 1 步：开启 OBS 内置 WebSocket</div>
-            <p style="margin: 0; font-size: 0.85rem; color: var(--text-secondary); line-height: 1.65;">
-              打开 OBS Studio（28+ 已内置，无需装扩展）→ 顶部菜单 <strong>工具 (Tools) → WebSocket 服务器设置</strong> → 勾选 <strong>启用 WebSocket 服务器</strong>（默认端口 <code>4455</code>）。
-            </p>
-          </div>
-
-          <div style="padding: 0.9rem 1.1rem; border-radius: 10px; background: rgba(255,255,255,0.025); border: 1px solid var(--border-color);">
-            <div style="font-weight: 700; color: var(--accent-cyan); margin-bottom: 0.35rem;">第 2 步：添加自定义浏览器停靠窗口</div>
-            <p style="margin: 0; font-size: 0.85rem; color: var(--text-secondary); line-height: 1.65;">
-              顶部菜单 <strong>停靠窗口 (Docks) → 自定义浏览器停靠窗口 (Custom Browser Docks)</strong> → 名称填 <code>IIDXDOG</code>，URL 粘贴上方复制的专属链接 → 点击 <strong>应用</strong>。在弹出的停靠面板里点 <strong>连接 OBS 并开始自动推分</strong> 即可。
-            </p>
-          </div>
-        </div>
-
-        <!-- Optional Legacy Python Script -->
-        <details style="padding: 0.8rem 1rem; border-radius: 10px; background: rgba(255,255,255,0.02); border: 1px solid var(--border-color);">
-          <summary style="cursor: pointer; font-weight: 700; font-size: 0.86rem; color: var(--text-secondary);">高级用户：下载 Python 命令行版脚本（支持 Apple Vision / RapidOCR）</summary>
-          <div style="margin-top: 0.85rem; font-size: 0.83rem; color: var(--text-secondary); line-height: 1.65;">
-            <p style="margin: 0 0 0.6rem 0;">如果你希望在本机用 Python 直接调用 macOS Apple Vision 或 RapidOCR，可下载独立单文件脚本：</p>
-            <button class="btn-secondary" onclick="downloadObsPlugin()" style="margin-bottom: 0.65rem; padding: 0.45rem 0.95rem;">下载 Python 版脚本 (.py)</button>
-            <pre style="margin: 0; padding: 0.65rem 0.8rem; border-radius: 8px; background: rgba(0,0,0,0.45); color: #e2e8f0; font-size: 0.78rem; overflow-x: auto;"><code>pip install obsws-python opencv-python numpy rapidocr-onnxruntime
+        <h3>安装与设置</h3>
+        <ol class="obs-steps">
+          <li><strong>退出 OBS，解压 ZIP。</strong> <span>把整个文件夹放进以下目录（没有就新建）：</span> <code>iidx-dog-tracker</code>
+            <code class="obs-path">%ProgramData%\obs-studio\plugins\</code>
+            <p><span>便携版 OBS 放入 OBS 安装目录下的</span> <code>plugins\</code></p>
+          </li>
+          <li>重启 OBS，在「来源」中点 ＋，添加 <strong data-no-i18n>IIDXDOG Battle Tracker</strong>
+            <p class="obs-notice">首次测试先别填 Token。确认来源能载入、灯和识别正常后，再启用推分。</p>
+            <p>用完整的 16:9 游戏画面，避免裁切或遮挡结算数据。只添加一个推分器。</p>
+          </li>
+          <li><strong>填写本人的 User ID 和个人 API Token。</strong>
+            <div class="obs-account">
+              <div id="obs-plugin-guest-box">
+                <p>登录后可复制个人 API Token，安装包不含账号信息。</p>
+                <button class="btn-secondary" onclick="openUserModal('auth')">登录 / 注册账号</button>
+              </div>
+              <div id="obs-plugin-user-box" style="display:none">
+                <strong>DJ <span id="obs-dj-name" data-no-i18n></span> · User ID <span id="obs-user-id" data-no-i18n></span></strong>
+                <div class="obs-actions">
+                  <button class="btn-primary" onclick="loadObsTabToken()">复制个人 API Token</button>
+                  <button class="btn-secondary" onclick="rotateObsTabToken()">重置 Token</button>
+                </div>
+                <span id="obs-copy-status" role="status"></span>
+              </div>
+              <p class="obs-notice">请勿在直播中展示 Token、专属链接或分享包含它们的场景配置。</p>
+            </div>
+          </li>
+          <li>服务器地址保留 <code>https://iidx.dog</code>
+            <p>仅使用本站 HTTPS 地址，不要把 Token 输入其他服务器。</p>
+            <p>玩家侧选自动检测，选曲叠加层选 DBR、DBM 或关闭。勾选「启用自动识别与推分」。</p>
+            <p>选曲灯仅支持右侧选曲布局。关闭叠加层不会关闭推分。</p>
+          </li>
+          <li>打一首 BATTLE 后检查成绩。若未同步，在 OBS 的「帮助 → 日志文件 → 查看当前日志」中搜索 <code>[IIDXDOG]</code>
+            <p>无法确认的成绩只保存在本机，不会上传：</p>
+            <code class="obs-path">%LOCALAPPDATA%\iidx-dog-tracker\pending\</code>
+            <p>卸载时先移除来源，完全退出 OBS，再删除上述插件文件夹。</p>
+          </li>
+        </ol>
+        <details id="obs-archive">
+          <summary>归档：浏览器停靠面板和 Python 脚本</summary>
+          <h3>浏览器停靠面板 · Windows / macOS</h3>
+          <p>无需安装插件。请勿与原生插件同时推分。</p>
+          <ol class="obs-steps">
+            <li>在 OBS Studio 28+ 打开「工具 → WebSocket 服务器设置」，启用服务器，默认端口为 4455。</li>
+            <li>登录后复制专属链接，在「停靠窗口 → 自定义浏览器停靠窗口」添加名为 IIDXDOG 的面板，粘贴链接并应用。
+              <div class="obs-actions">
+                <button id="obs-dock-copy-btn" class="btn-primary" onclick="copyObsDockUrl()">复制专属 OBS 停靠链接</button>
+                <button class="btn-secondary" onclick="openObsDockInNewTab()">新窗口预览面板</button>
+              </div>
+              <span id="obs-dock-status" role="status"></span>
+              <p class="obs-notice">提示：专属链接含个人 Token，请勿分享。</p>
+            </li>
+            <li>在面板中点击「连接 OBS 并开始自动推分」。</li>
+          </ol>
+          <details>
+            <summary>Python · Apple Vision / RapidOCR</summary>
+            <button class="btn-secondary" onclick="downloadObsPlugin()">下载 Python 版脚本 (.py)</button>
+            <pre><code>pip install obsws-python opencv-python numpy rapidocr-onnxruntime
 python3 iidx_dog_obs_pusher_*.py</code></pre>
-          </div>
+          </details>
         </details>
       </div>
     </section>
@@ -1379,7 +1382,7 @@ python3 iidx_dog_obs_pusher_*.py</code></pre>
 
   <script src="/vendor/tesseract/tesseract.min.js"></script>
   <script src="/local-recognition.js?v=20261208_169_v13"></script>
-  <script src="/i18n.js?v=20261128_v3"></script>
-  <script src="/app.js?v=20261208_169_v8"></script>
+  <script src="/i18n.js?v=20261215_obs2win"></script>
+  <script src="/app.js?v=20261215_obs2win"></script>
 </body>
 </html>

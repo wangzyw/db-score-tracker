@@ -1,6 +1,16 @@
+#ifdef _WIN32
+#define NOMINMAX
+#include <obs-module.h>
+#include <util/platform.h>
+#include "ocr_windows.hpp"
+OBS_DECLARE_MODULE()
+#define IIDX_EXPORT __declspec(dllexport)
+#define IIDX_OCR "Tesseract"
+#else
 #include "obs_abi.h"
 #define IIDX_EXPORT OBS_EXPORT
 #define IIDX_OCR "Apple Vision"
+#endif
 #include "http_client.hpp"
 #include "iidx_vision.hpp"
 #include "select_overlay.hpp"
@@ -20,7 +30,9 @@
 
 namespace {
 
+#ifndef _WIN32
 obs_module_t *g_obs_module = nullptr;
+#endif
 
 
 struct TrackerContext {
@@ -101,6 +113,17 @@ void raw_video_callback(void *param, struct video_data *frame) {
 }
 
 void worker_loop(TrackerContext *ctx) {
+#ifdef _WIN32
+    // OCR engines are initialized and destroyed on this worker, never DllMain.
+    char *model_dir = obs_module_file("tessdata");
+    iidx::WorkerOcr ocr;
+    bool ready_ocr = model_dir && ocr.start(model_dir);
+    bfree(model_dir);
+    if (!ready_ocr) {
+        blog(LOG_ERROR, "[IIDXDOG] Missing or invalid tessdata/eng.traineddata or jpn.traineddata; recognition disabled.");
+        return;
+    }
+#endif
     iidx::SongCatalog catalog;
     iidx::TierScoreStore tier_store;
     bool catalog_loaded = false;
@@ -457,6 +480,7 @@ struct obs_source_info g_source_info = {
 
 extern "C" {
 
+#ifndef _WIN32
 OBS_EXPORT void obs_module_set_pointer(obs_module_t *module) {
     g_obs_module = module;
 }
@@ -469,6 +493,7 @@ OBS_EXPORT uint32_t obs_module_ver(void) {
     return LIBOBS_API_VER;
 }
 
+#endif
 
 IIDX_EXPORT const char *obs_module_name(void) {
     return "IIDXDOG Battle Tracker";
@@ -480,7 +505,11 @@ IIDX_EXPORT const char *obs_module_description(void) {
 
 IIDX_EXPORT bool obs_module_load(void) {
     obs_register_source_s(&g_source_info, sizeof(g_source_info));
+#ifdef _WIN32
+    blog(LOG_INFO, "[IIDXDOG] Plugin loaded (C++17 + Tesseract, Windows x64).");
+#else
     blog(LOG_INFO, "[IIDXDOG] Plugin loaded (C++17 + Apple Vision Neural Engine, zero WebSocket).");
+#endif
     return true;
 }
 

@@ -6,7 +6,7 @@
 (function () {
   const STORAGE_KEY = "iidx_lang";
   const SUPPORTED = ["zh", "ja", "en"];
-  const LOCALE_VERSION = "20261128_v3";
+  const LOCALE_VERSION = "20261215_obs2win";
 
   const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "CODE", "PRE", "NOSCRIPT"]);
   const SKIP_CLASSES = [

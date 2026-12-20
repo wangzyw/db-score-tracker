@@ -15,7 +15,7 @@ struct OcrLine {
 
 // Cross-platform OCR interface.
 // macOS: implemented via Apple Vision (VNRecognizeTextRequest) in ocr_apple_vision.mm
-// Windows (future): WinRT Windows.Media.Ocr or ONNX Runtime
+// Windows x64: Tesseract 5 (local eng + jpn models)
 std::vector<OcrLine> ocr_recognize_bgra(
     const uint8_t *bgra,
     int width,

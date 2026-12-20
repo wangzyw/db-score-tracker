@@ -421,6 +421,10 @@ function renderObsPluginTab() {
   if (!guestBox || !userBox) return;
   if (!authUser) {
     guestBox.style.display = "block";
+    for (const id of ["obs-copy-status", "obs-dock-status", "obs-dj-name", "obs-user-id"]) {
+      const node = document.getElementById(id);
+      if (node) node.textContent = "";
+    }
     userBox.style.display = "none";
   } else {
     guestBox.style.display = "none";
@@ -458,24 +462,21 @@ async function buildObsDockUrl() {
   return `${window.location.origin}/obs-dock?${q.toString()}`;
 }
 
-async function copyObsDockUrl() {
+// Never put a personal token or a token-bearing link in the page or a status message.
+async function copyObsSecret(getValue, statusId, success) {
+  const status = document.getElementById(statusId);
   try {
-    const url = await buildObsDockUrl();
-    if (!url) return;
-    const el = document.getElementById("obs-dock-url-preview");
-    if (el) el.innerText = url;
-    if (navigator.clipboard) {
-      await navigator.clipboard.writeText(url);
-    }
-    const btn = document.getElementById("obs-dock-copy-btn");
-    if (btn) {
-      const orig = btn.innerText;
-      btn.innerText = "已复制专属链接";
-      setTimeout(() => { btn.innerText = orig; }, 2200);
-    }
-  } catch (e) {
-    alert("复制失败: " + e.message);
+    const value = await getValue();
+    if (!value) return;
+    await navigator.clipboard.writeText(value);
+    if (status) status.textContent = I18N.t(success);
+  } catch {
+    if (status) status.textContent = I18N.t("复制失败，请允许访问剪贴板并重试。");
   }
+}
+
+function copyObsDockUrl() {
+  return copyObsSecret(buildObsDockUrl, "obs-dock-status", "已复制专属链接");
 }
 
 async function openObsDockInNewTab() {
@@ -488,35 +489,26 @@ async function openObsDockInNewTab() {
   }
 }
 
-async function loadObsTabToken() {
-  try {
-    const res = await fetch("/api/auth/api-token");
+function loadObsTabToken() {
+  if (!authUser) return openUserModal("auth");
+  return copyObsSecret(async () => {
+    const res = await fetch("/api/auth/api-token", { cache: "no-store" });
     const data = await res.json();
-    if (!res.ok) {
-      alert(data.detail || "请先登录");
-      return;
-    }
-    const el = document.getElementById("obs-api-token-preview");
-    if (el) el.innerText = data.api_token;
-    if (navigator.clipboard && data.api_token) {
-      await navigator.clipboard.writeText(data.api_token).catch(() => {});
-    }
-  } catch (e) {
-    alert("获取 Token 失败: " + e);
-  }
+    if (!res.ok || !data.api_token) throw new Error("Token unavailable");
+    return data.api_token;
+  }, "obs-copy-status", "已复制个人 API Token");
 }
 
 async function rotateObsTabToken() {
-  if (!confirm("确定要重置 API Token 吗？重置后请重新下载 OBS 插件或替换旧 Token。")) return;
+  if (!authUser || !confirm(I18N.t("确定要重置 API Token 吗？旧 Token 将立即失效。"))) return;
   try {
     const res = await fetch("/api/auth/api-token/rotate", { method: "POST" });
-    const data = await res.json();
-    if (res.ok && data.api_token) {
-      const el = document.getElementById("obs-api-token-preview");
-      if (el) el.innerText = data.api_token;
-    }
-  } catch (e) {
-    alert("重置失败: " + e);
+    if (!res.ok) throw new Error("Token reset failed");
+    document.getElementById("obs-copy-status").textContent = I18N.t("已重置，请重新复制并更新 OBS 设置。");
+    document.getElementById("obs-dock-status").textContent = "";
+    document.getElementById("prof-api-token").textContent = "••••••";
+  } catch {
+    alert(I18N.t("重置失败，请重试。"));
   }
 }
 
@@ -541,6 +533,17 @@ document.addEventListener("DOMContentLoaded", () => {
   updateUserDisplay();
   initAuthState();
   setupTabs();
+  const showObsTab = () => {
+    if (location.hash === "#tab-obs-plugin") switchTab("tab-obs-plugin");
+  };
+  showObsTab();
+  window.addEventListener("hashchange", showObsTab);
+  document.getElementById("obs-show-archive")?.addEventListener("click", () => {
+    const archive = document.getElementById("obs-archive");
+    archive.open = true;
+    archive.querySelector("summary").focus({ preventScroll: true });
+    archive.scrollIntoView({ block: "start" });
+  });
   setupDropZone();
   setupLibraryFilters();
   setupModalScanEvents();

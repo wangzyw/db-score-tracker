@@ -1,0 +1,25 @@
+.obs-guide { max-width: 900px; margin: 0 auto; line-height: 1.6; font-size: .94rem; overflow-wrap: anywhere; }
+.obs-guide p { color: #b5c2d3; margin: .35rem 0; font-size: .88rem; }
+.obs-guide small { font-size: .76rem; color: var(--accent-cyan); margin-left: .35rem; }
+.obs-platforms { display: grid; grid-template-columns: 1.25fr 1fr; gap: 1rem; margin: 1.25rem 0 1.6rem; }
+.obs-platforms article, .obs-account, .obs-guide details { border: 1px solid var(--border-color); padding: 1rem; background: var(--bg-primary); border-radius: 10px; }
+.obs-platforms .obs-windows { background: linear-gradient(130deg, #102b37, var(--bg-primary)); border-color: #226374; }
+.obs-guide h3 { font-size: 1.08rem; margin-bottom: .45rem; }
+.obs-actions { display: flex; gap: .7rem; align-items: center; flex-wrap: wrap; margin: .65rem 0; }
+.obs-guide .btn-primary, .obs-guide .btn-secondary { width: auto; min-height: 42px; padding: .55rem .9rem; font-size: .88rem; font-weight: 700; text-decoration: none; max-width: 100%; white-space: normal; }
+.obs-guide a:not(.btn-primary), .obs-guide [role=status], .obs-steps li::marker { color: var(--accent-cyan); font-weight: 700; }
+.obs-guide .obs-notice { color: #f3cc87; font-size: .81rem; }
+.obs-guide code { font-family: ui-monospace, monospace; font-size: .83rem; color: #dbeafe; }
+.obs-path, .obs-guide pre { display: block; margin-top: .5rem; padding: .6rem .8rem; border-radius: 6px; background: #080e17; overflow-x: auto; }
+.obs-steps { padding-left: 1.5rem; margin: .55rem 0 1.25rem; }
+.obs-steps li { padding: .55rem 0 .55rem .25rem; }
+.obs-account { margin-top: .6rem; }
+.obs-guide summary { cursor: pointer; font-weight: 700; }
+.obs-guide details[open] > summary { margin-bottom: 1rem; }
+.obs-guide details { scroll-margin-top: 6rem; }
+@media (max-width: 680px) {
+  .result-card.obs-guide { padding: .95rem; }
+  .obs-platforms { grid-template-columns: 1fr; }
+  .obs-guide .obs-steps { padding-left: 1.15rem; }
+  .obs-guide details, .obs-guide .obs-account { padding: .8rem; }
+}

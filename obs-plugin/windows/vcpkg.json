@@ -1,0 +1,5 @@
+{
+  "name": "iidx-dog-tracker",
+  "version-string": "1.0.0",
+  "dependencies": ["json-c", {"name":"tesseract","default-features":false}]
+}
