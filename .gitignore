@@ -47,3 +47,4 @@ data/cache/
 data/*.xlsx
 stream_detect/samples/
 obs-plugin/build/
+ios-ar-overlay/build/
