@@ -25,10 +25,12 @@ clang++ "${COMMON_FLAGS[@]}" \
   -framework Foundation \
   -framework Vision \
   -framework CoreGraphics \
+  -framework CoreText \
   -Wl,-rpath,@executable_path/../Frameworks \
   -o "$BUNDLE/Contents/MacOS/iidx-dog-tracker" \
   "$DIR/src/plugin_main.cpp" \
   "$DIR/src/iidx_vision.cpp" \
+  "$DIR/src/select_overlay_macos.mm" \
   "$DIR/src/song_catalog_macos.mm" \
   "$DIR/src/ocr_apple_vision.mm" \
   "$DIR/src/http_client_macos.mm"
@@ -68,10 +70,12 @@ clang++ "${COMMON_FLAGS[@]}" \
   -framework Foundation \
   -framework Vision \
   -framework CoreGraphics \
+  -framework CoreText \
   -framework ImageIO \
   -o "$BUILD_DIR/test_iidx_vision" \
   "$DIR/src/test_cli.mm" \
   "$DIR/src/iidx_vision.cpp" \
+  "$DIR/src/select_overlay_macos.mm" \
   "$DIR/src/song_catalog_macos.mm" \
   "$DIR/src/ocr_apple_vision.mm"
 echo "    Built: $BUILD_DIR/test_iidx_vision"

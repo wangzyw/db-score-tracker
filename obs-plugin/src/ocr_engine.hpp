@@ -9,6 +9,8 @@ namespace iidx {
 struct OcrLine {
     std::string text;
     float confidence = 0.0f;
+    float y_center = 0.5f; // normalized 0.0 (top) .. 1.0 (bottom)
+    float x_min = 0.0f;    // normalized 0.0 (left) .. 1.0 (right)
 };
 
 // Cross-platform OCR interface.

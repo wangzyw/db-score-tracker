@@ -11,6 +11,7 @@ struct ChartInfo {
     int level = 0;
     int notes = 0; // SP notes (Battle notes = notes * 2, max_ex = notes * 4)
     bool in_ac = false;
+    bool dp_fallback = false;
 };
 
 struct SongEntry {
@@ -42,6 +43,10 @@ public:
         const std::string &banner_text,
         const std::string &difficulty_hint,
         int ex_score = -1) const;
+
+    std::optional<MatchedChart> match_title_only(
+        const std::string &title_text,
+        const std::string &difficulty, int printed_level) const;
 
 private:
     std::vector<SongEntry> songs_;

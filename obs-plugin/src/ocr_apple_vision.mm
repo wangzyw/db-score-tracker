@@ -66,6 +66,9 @@ std::vector<OcrLine> ocr_recognize_bgra(
             OcrLine line;
             line.text = std::string([top.string UTF8String]);
             line.confidence = top.confidence;
+            CGRect bb = obs.boundingBox;
+            line.y_center = (float)(1.0 - (bb.origin.y + bb.size.height * 0.5));
+            line.x_min = (float)bb.origin.x;
             out.push_back(std::move(line));
         }
     }

@@ -1,11 +1,16 @@
 #include "obs_abi.h"
+#define IIDX_EXPORT OBS_EXPORT
+#define IIDX_OCR "Apple Vision"
 #include "http_client.hpp"
 #include "iidx_vision.hpp"
+#include "select_overlay.hpp"
+#include "select_probe.hpp"
 #include "song_catalog.hpp"
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <limits>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -17,8 +22,10 @@ namespace {
 
 obs_module_t *g_obs_module = nullptr;
 
+
 struct TrackerContext {
     obs_source_t *source = nullptr;
+
 
     // Config protected by cfg_mtx
     std::mutex cfg_mtx;
@@ -27,13 +34,25 @@ struct TrackerContext {
     int user_id = 1;
     std::string api_token;
     std::string side = "AUTO";
-    double interval_sec = 1.5;
+    std::string overlay_mode = "DBR"; // "DBR", "DBM", or "OFF"
+    uint64_t overlay_config_epoch = 0;
+    double idle_interval_sec = 5.0;   // Low-power IDLE patrol interval (s)
+    double fast_interval_sec = 0.25;  // High-speed end-of-song / DP-badge wait interval (s)
+    int idle_timeout_min = 5;         // Minutes without PLAY before returning to IDLE patrol
+
+    // Adaptive cadence driven by worker thread (read lock-free in raw_video_callback)
+    std::atomic<double> active_interval_sec{5.0};
+    std::atomic<bool> enabled_atomic{true};
+    std::atomic<bool> overlay_enabled_atomic{true};
+    std::atomic<bool> select_probe_allowed{true};
 
     // Frame handoff (OBS render thread -> background worker thread)
     std::mutex frame_mtx;
     std::condition_variable frame_cv;
     std::vector<uint8_t> pending_bgra;
     bool has_pending_frame = false;
+    iidx::SelectProbe select_probe; // guarded by frame_mtx
+    // One extra slot only if the last ordinary PLAY frame is still waiting.
     std::chrono::steady_clock::time_point last_capture_ts{};
 
     std::atomic<bool> stop_worker{false};
@@ -45,28 +64,29 @@ void raw_video_callback(void *param, struct video_data *frame) {
     auto *ctx = static_cast<TrackerContext *>(param);
     if (!ctx || !frame || !frame->data[0]) return;
 
-    double interval = 1.5;
-    {
-        std::lock_guard<std::mutex> lk(ctx->cfg_mtx);
-        if (!ctx->enabled) return;
-        interval = std::max(0.5, ctx->interval_sec);
-    }
+    if (!ctx->enabled_atomic.load(std::memory_order_relaxed)) return;
+    double interval = std::max(0.10, ctx->active_interval_sec.load(std::memory_order_relaxed));
 
     auto now = std::chrono::steady_clock::now();
     std::unique_lock<std::mutex> flk(ctx->frame_mtx, std::try_to_lock);
-    if (!flk.owns_lock() || ctx->has_pending_frame) return;
-
+    if (!flk.owns_lock() || frame->linesize[0]<1920*4) return;
     double elapsed = std::chrono::duration<double>(now - ctx->last_capture_ts).count();
-    if (elapsed < interval) return;
+    if (elapsed < interval &&
+        !ctx->select_probe.matches_early(
+            now, ctx->select_probe_allowed.load(std::memory_order_relaxed),
+            ctx->overlay_enabled_atomic.load(std::memory_order_relaxed), [&] {
+                return iidx::SelectOverlayEngine::is_music_select(frame->data[0], frame->linesize[0]);
+            })) return;
+    if (ctx->has_pending_frame) return;
+    ctx->select_probe.observed(now);
     ctx->last_capture_ts = now;
 
     constexpr int W = 1920, H = 1080, ROW_BYTES = W * 4;
-    if (ctx->pending_bgra.size() != (size_t)ROW_BYTES * H) {
-        ctx->pending_bgra.resize((size_t)ROW_BYTES * H);
-    }
+    auto &slot = ctx->pending_bgra;
+    if (slot.size() != (size_t)ROW_BYTES * H) slot.resize((size_t)ROW_BYTES * H);
     uint32_t ls = frame->linesize[0];
     const uint8_t *src = frame->data[0];
-    uint8_t *dst = ctx->pending_bgra.data();
+    uint8_t *dst = slot.data();
     if (ls == (uint32_t)ROW_BYTES) {
         std::memcpy(dst, src, (size_t)ROW_BYTES * H);
     } else {
@@ -82,31 +102,90 @@ void raw_video_callback(void *param, struct video_data *frame) {
 
 void worker_loop(TrackerContext *ctx) {
     iidx::SongCatalog catalog;
+    iidx::TierScoreStore tier_store;
     bool catalog_loaded = false;
+    bool tiers_loaded = false;
+    int tiers_loaded_uid = -1;
     std::unique_ptr<iidx::IidxStreamTracker> tracker;
+    std::unique_ptr<iidx::SelectOverlayEngine> select_overlay;
     std::vector<uint8_t> work_buf;
     std::string last_logged_state;
+    std::string last_cadence_tag = "IDLE";
+    bool has_seen_play = false;
+    bool overlay_disabled = false;
+    uint64_t seen_overlay_epoch = 0;
+    auto last_play_ts = std::chrono::steady_clock::now();
+
+    auto push_overlay_frame = [&](const std::vector<uint8_t> *bgra_ptr) {
+        if (!ctx->source) return;
+        if (!bgra_ptr || bgra_ptr->size() < (size_t)1920 * 1080 * 4) {
+            obs_source_output_video(ctx->source, nullptr);
+            return;
+        }
+        struct obs_source_frame f{};
+        f.data[0] = const_cast<uint8_t *>(bgra_ptr->data());
+        f.linesize[0] = 1920 * 4;
+        f.width = 1920;
+        f.height = 1080;
+        f.timestamp = os_gettime_ns();
+        f.format = VIDEO_FORMAT_BGRA;
+        f.full_range = true;
+        obs_source_output_video(ctx->source, &f);
+    };
 
     while (!ctx->stop_worker.load()) {
         {
             std::unique_lock<std::mutex> lk(ctx->frame_mtx);
-            ctx->frame_cv.wait_for(lk, std::chrono::milliseconds(500), [&] {
-                return ctx->stop_worker.load() || ctx->has_pending_frame;
-            });
+            using Clock = iidx::SelectOverlayEngine::Clock;
+            auto deadline = select_overlay ? select_overlay->next_animation() : Clock::time_point::max();
+            auto ready = [&] { return ctx->stop_worker.load() || ctx->has_pending_frame; };
+            if (deadline == Clock::time_point::max()) ctx->frame_cv.wait_for(lk, std::chrono::milliseconds(500), ready);
+            else ctx->frame_cv.wait_until(lk, deadline, ready);
             if (ctx->stop_worker.load()) break;
-            if (!ctx->has_pending_frame) continue;
+            if (!ctx->enabled_atomic.load()) {
+                if (overlay_disabled && !ctx->has_pending_frame) continue;
+                overlay_disabled = true;
+                ctx->has_pending_frame = false;
+                lk.unlock();
+                if (select_overlay) select_overlay->reset();
+                push_overlay_frame(nullptr);
+                continue;
+            }
+            overlay_disabled = false;
+            if (!ctx->has_pending_frame) {
+                lk.unlock();
+                // Async OBS consumes a complete frame, but only the cached lamp tiles change.
+                if (select_overlay && select_overlay->advance_animation(Clock::now()))
+                    push_overlay_frame(&select_overlay->overlay_bgra());
+                continue;
+            }
             work_buf.swap(ctx->pending_bgra);
             ctx->has_pending_frame = false;
         }
 
-        std::string server_url, api_token, side;
+        std::string server_url, api_token, side, overlay_mode;
         int user_id = 1;
+        uint64_t overlay_epoch = 0;
+        double idle_iv = 5.0, fast_iv = 0.25;
+        int idle_timeout_m = 5;
         {
             std::lock_guard<std::mutex> lk(ctx->cfg_mtx);
             server_url = ctx->server_url;
             api_token = ctx->api_token;
             side = ctx->side;
+            overlay_mode = ctx->overlay_mode;
+            overlay_epoch = ctx->overlay_config_epoch;
             user_id = ctx->user_id;
+            idle_iv = std::max(1.0, ctx->idle_interval_sec);
+            fast_iv = std::max(0.20, std::min(1.0, ctx->fast_interval_sec));
+            idle_timeout_m = std::max(1, ctx->idle_timeout_min);
+        }
+        if (overlay_epoch != seen_overlay_epoch) {
+            seen_overlay_epoch = overlay_epoch;
+            if (select_overlay) {
+                auto clear = select_overlay->process_frame(nullptr, 0, "OFF");
+                if (clear.overlay_changed) push_overlay_frame(nullptr);
+            }
         }
         while (!server_url.empty() && server_url.back() == '/') server_url.pop_back();
 
@@ -117,16 +196,115 @@ void worker_loop(TrackerContext *ctx) {
             if (resp.status_code == 200 && catalog.load_from_json_bytes(resp.body)) {
                 catalog_loaded = true;
                 tracker = std::make_unique<iidx::IidxStreamTracker>(catalog);
+                select_overlay = std::make_unique<iidx::SelectOverlayEngine>(catalog, tier_store);
                 blog(LOG_INFO, "[IIDXDOG] Loaded %zu songs into native C++ catalog.", catalog.size());
             } else {
-                blog(LOG_WARNING, "[IIDXDOG] Failed to load catalog (HTTP %d: %s)", resp.status_code, resp.error.c_str());
+                if (resp.status_code == 200) {
+                    blog(LOG_WARNING, "[IIDXDOG] Catalog returned HTTP 200, but %s response bytes did not decode as a usable song catalog.",
+                         std::to_string(resp.body.size()).c_str());
+                } else {
+                    blog(LOG_WARNING, "[IIDXDOG] Failed to load catalog (HTTP %d: %s)", resp.status_code, resp.error.c_str());
+                }
                 continue;
+            }
+        }
+
+        if (catalog_loaded && (!tiers_loaded || tiers_loaded_uid != user_id)) {
+            std::string uid_q = "?user_id=" + std::to_string(user_id);
+            auto r_dbr = iidx::http_get(server_url + "/api/dbr-table" + uid_q, 15);
+            auto r_dbm = iidx::http_get(server_url + "/api/dbm-table" + uid_q, 15);
+            auto r_sc  = iidx::http_get(server_url + "/api/scores" + uid_q, 15);
+            bool ok = false;
+            if (r_dbr.status_code == 200) ok |= tier_store.load_dbr_table_json(r_dbr.body);
+            if (r_dbm.status_code == 200) ok |= tier_store.load_dbm_table_json(r_dbm.body);
+            if (r_sc.status_code == 200)  ok |= tier_store.load_scores_json(r_sc.body);
+            if (ok) {
+                // A successful first/reconfigured metadata load can complete a list
+                // previously frozen while tiers were unavailable.
+                if (select_overlay) {
+                    auto clear = select_overlay->process_frame(nullptr, 0, "OFF");
+                    if (clear.overlay_changed) push_overlay_frame(nullptr);
+                }
+                tiers_loaded = true;
+                tiers_loaded_uid = user_id;
+                blog(LOG_INFO, "[IIDXDOG] Loaded %zu chart tiers/lamps for user_id=%d.", tier_store.size(), user_id);
             }
         }
 
         if (!tracker || work_buf.size() < (size_t)1920 * 1080 * 4) continue;
 
-        auto out = tracker->process_frame(work_buf.data(), 1920, 1080, 1920 * 4, side);
+        // A confirmed music-select frame cannot be mistaken for PLAY.
+        bool is_select_frame = (select_overlay && iidx::SelectOverlayEngine::is_music_select(work_buf.data(), 1920 * 4));
+        iidx::FrameOutcome out;
+        if (is_select_frame) {
+            out.state = "IDLE";
+            out.status_summary = "SELECT";
+        } else {
+            out = tracker->process_frame(work_buf.data(), 1920, 1080, 1920 * 4, side);
+        }
+        // Music Select Overlay (only active outside PLAY / RESULT, hides immediately on scroll)
+        bool in_select_overlay = false;
+        bool acquiring_select = false;
+        if (select_overlay) {
+            if (out.state == "IDLE" && overlay_mode != "OFF") {
+                auto sr = select_overlay->process_frame(work_buf.data(), 1920 * 4, overlay_mode);
+                in_select_overlay = sr.in_select;
+                acquiring_select = sr.acquiring;
+                if (sr.overlay_changed) {
+                    if (sr.overlay_visible) {
+                        select_overlay->advance_animation(iidx::SelectOverlayEngine::Clock::now());
+                        push_overlay_frame(&select_overlay->overlay_bgra());
+                    } else {
+                        push_overlay_frame(nullptr);
+                    }
+                }
+            } else {
+                // Ensure overlay is hidden during PLAY, RESULT, WAIT_RESULT, or OFF
+                auto sr = select_overlay->process_frame(work_buf.data(), 1920 * 4, "OFF");
+                if (sr.overlay_changed) {
+                    push_overlay_frame(nullptr);
+                }
+            }
+        }
+
+        // Adaptive cadence:
+        //   SELECT (0.20s for instant scroll-hide) | FAST_END / WAIT_RESULT (0.25s) | PLAY (1.5s) | ACTIVE (2.0s) | IDLE (5.0s)
+        auto now_ts = std::chrono::steady_clock::now();
+        double next_iv = idle_iv;
+        std::string cadence_tag = "IDLE";
+        if (out.state == "PLAY") {
+            has_seen_play = true;
+            last_play_ts = now_ts;
+            next_iv = fast_iv;
+            cadence_tag = "PLAY";
+        } else if (in_select_overlay) {
+            // At most eight stationary acquisition ticks at 10Hz.
+            // Single pending full frame as before; locked/moving pages,
+            // PLAY, and RESULT keep their original background budgets.
+            next_iv = acquiring_select ? 0.10 : 0.20;
+            cadence_tag = acquiring_select ? "SELECT_SCAN" : "SELECT";
+        } else {
+            double since_play = has_seen_play
+                ? std::chrono::duration<double>(now_ts - last_play_ts).count()
+                : 1e9;
+            if (since_play < (double)idle_timeout_m * 60.0) {
+                next_iv = 2.0;
+                cadence_tag = "ACTIVE";
+            } else {
+                next_iv = idle_iv;
+                cadence_tag = "IDLE";
+            }
+        }
+        // Short SELECT reacquisition must not advance PLAY, tail/RESULT, or
+        // ordinary blank-screen steps of the scoring state machine.
+        ctx->select_probe_allowed.store(out.state == "IDLE",
+                                        std::memory_order_relaxed);
+        ctx->active_interval_sec.store(next_iv, std::memory_order_relaxed);
+        if (cadence_tag != last_cadence_tag) {
+            blog(LOG_INFO, "[IIDXDOG] Cadence -> %s (%.2fs)", cadence_tag.c_str(), next_iv);
+            last_cadence_tag = cadence_tag;
+        }
+
         if (out.status_summary != last_logged_state && out.state != "IDLE") {
             blog(LOG_INFO, "[IIDXDOG] %s", out.status_summary.c_str());
             last_logged_state = out.status_summary;
@@ -136,6 +314,7 @@ void worker_loop(TrackerContext *ctx) {
 
         if (out.new_score) {
             const auto &rec = *out.new_score;
+            tier_store.update_live_score(rec.song_key, rec.difficulty, rec.battle_type, rec.true_lamp);
             std::string endpoint = server_url + "/api/scores";
             std::string json_body = rec.to_json(user_id);
             auto resp = iidx::http_post_json(endpoint, json_body, api_token, 10);
@@ -152,7 +331,7 @@ void worker_loop(TrackerContext *ctx) {
 }
 
 const char *src_get_name(void *) {
-    return "IIDXDOG 自动推分器 (Native C++ / Apple Vision)";
+    return "IIDXDOG 自动推分器 (Native C++ / " IIDX_OCR ")";
 }
 
 void src_get_defaults(obs_data_t *settings) {
@@ -161,7 +340,10 @@ void src_get_defaults(obs_data_t *settings) {
     obs_data_set_default_int(settings, "user_id", 1);
     obs_data_set_default_string(settings, "api_token", "");
     obs_data_set_default_string(settings, "side", "AUTO");
-    obs_data_set_default_double(settings, "interval_sec", 0.5);
+    obs_data_set_default_string(settings, "overlay_mode", "DBR");
+    obs_data_set_default_double(settings, "idle_interval_sec", 5.0);
+    obs_data_set_default_double(settings, "fast_interval_sec", 0.25);
+    obs_data_set_default_int(settings, "idle_timeout_min", 5);
 }
 
 obs_properties_t *src_get_properties(void *) {
@@ -175,7 +357,14 @@ obs_properties_t *src_get_properties(void *) {
     obs_property_list_add_string(side_list, "自动检测 (1P / 2P)", "AUTO");
     obs_property_list_add_string(side_list, "2P (右侧)", "2P");
     obs_property_list_add_string(side_list, "1P (左侧)", "1P");
-    obs_properties_add_float(props, "interval_sec", "采样间隔 (秒)", 0.2, 5.0, 0.1);
+    obs_property_t *ov_list = obs_properties_add_list(
+        props, "overlay_mode", "选曲叠加层 (灯 + 表内难度)", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+    obs_property_list_add_string(ov_list, "显示 DBR 灯 + 评级", "DBR");
+    obs_property_list_add_string(ov_list, "显示 DBM 灯 + 评级", "DBM");
+    obs_property_list_add_string(ov_list, "关闭选曲叠加层", "OFF");
+    obs_properties_add_float(props, "idle_interval_sec", "待机巡检间隔 (秒)", 1.0, 15.0, 0.5);
+    obs_properties_add_float(props, "fast_interval_sec", "曲末/结算高速间隔 (秒)", 0.20, 1.0, 0.05);
+    obs_properties_add_int(props, "idle_timeout_min", "无游玩退回待机超时 (分钟)", 1, 30, 1);
     return props;
 }
 
@@ -183,7 +372,12 @@ void src_update(void *data, obs_data_t *settings) {
     auto *ctx = static_cast<TrackerContext *>(data);
     if (!ctx) return;
     std::lock_guard<std::mutex> lk(ctx->cfg_mtx);
+    const auto old_mode = ctx->overlay_mode;
+    const auto old_user = ctx->user_id;
+    const auto old_url = ctx->server_url;
+    const auto old_enabled = ctx->enabled;
     ctx->enabled = obs_data_get_bool(settings, "enabled");
+    ctx->enabled_atomic.store(ctx->enabled, std::memory_order_relaxed);
     const char *url = obs_data_get_string(settings, "server_url");
     ctx->server_url = (url && url[0]) ? url : "https://iidx.dog";
     ctx->user_id = (int)obs_data_get_int(settings, "user_id");
@@ -191,9 +385,21 @@ void src_update(void *data, obs_data_t *settings) {
     ctx->api_token = tok ? tok : "";
     const char *sd = obs_data_get_string(settings, "side");
     ctx->side = (sd && sd[0]) ? sd : "AUTO";
-    ctx->interval_sec = obs_data_get_double(settings, "interval_sec");
-    blog(LOG_INFO, "[IIDXDOG] Config updated: enabled=%d user_id=%d side=%s interval=%.1fs",
-         ctx->enabled ? 1 : 0, ctx->user_id, ctx->side.c_str(), ctx->interval_sec);
+    const char *ov = obs_data_get_string(settings, "overlay_mode");
+    ctx->overlay_mode = (ov && ov[0]) ? ov : "DBR";
+    ctx->overlay_enabled_atomic.store(ctx->overlay_mode != "OFF", std::memory_order_relaxed);
+    if (old_mode != ctx->overlay_mode || old_user != ctx->user_id ||
+        old_url != ctx->server_url || old_enabled != ctx->enabled)
+        ++ctx->overlay_config_epoch;
+    double idle_iv = obs_data_get_double(settings, "idle_interval_sec");
+    double fast_iv = obs_data_get_double(settings, "fast_interval_sec");
+    int to_min = (int)obs_data_get_int(settings, "idle_timeout_min");
+    ctx->idle_interval_sec = (idle_iv >= 1.0) ? idle_iv : 5.0;
+    ctx->fast_interval_sec = (fast_iv >= 0.20) ? fast_iv : 0.25;
+    ctx->idle_timeout_min = (to_min >= 1) ? to_min : 5;
+    blog(LOG_INFO, "[IIDXDOG] Config updated: enabled=%d user_id=%d side=%s overlay=%s idle=%.1fs fast=%.2fs timeout=%dm",
+         ctx->enabled ? 1 : 0, ctx->user_id, ctx->side.c_str(), ctx->overlay_mode.c_str(),
+         ctx->idle_interval_sec, ctx->fast_interval_sec, ctx->idle_timeout_min);
 }
 
 void *src_create(obs_data_t *settings, obs_source_t *source) {
@@ -230,15 +436,18 @@ void src_destroy(void *data) {
     blog(LOG_INFO, "[IIDXDOG] Native C++ tracker source destroyed.");
 }
 
+uint32_t src_get_width(void *) { return 1920; }
+uint32_t src_get_height(void *) { return 1080; }
+
 struct obs_source_info g_source_info = {
     "iidx_dog_tracker_source",
     OBS_SOURCE_TYPE_INPUT,
-    0,
+    OBS_SOURCE_ASYNC_VIDEO,
     src_get_name,
     src_create,
     src_destroy,
-    nullptr,
-    nullptr,
+    src_get_width,
+    src_get_height,
     src_get_defaults,
     src_get_properties,
     src_update
@@ -260,21 +469,22 @@ OBS_EXPORT uint32_t obs_module_ver(void) {
     return LIBOBS_API_VER;
 }
 
-OBS_EXPORT const char *obs_module_name(void) {
+
+IIDX_EXPORT const char *obs_module_name(void) {
     return "IIDXDOG Battle Tracker";
 }
 
-OBS_EXPORT const char *obs_module_description(void) {
-    return "Native C++ / Apple Vision beatmania IIDX BATTLE (DBR/DBM) auto score tracker for iidx.dog";
+IIDX_EXPORT const char *obs_module_description(void) {
+    return "Native C++ / " IIDX_OCR " beatmania IIDX BATTLE (DBR/DBM) auto score tracker for iidx.dog";
 }
 
-OBS_EXPORT bool obs_module_load(void) {
+IIDX_EXPORT bool obs_module_load(void) {
     obs_register_source_s(&g_source_info, sizeof(g_source_info));
     blog(LOG_INFO, "[IIDXDOG] Plugin loaded (C++17 + Apple Vision Neural Engine, zero WebSocket).");
     return true;
 }
 
-OBS_EXPORT void obs_module_unload(void) {
+IIDX_EXPORT void obs_module_unload(void) {
     blog(LOG_INFO, "[IIDXDOG] Plugin unloaded.");
 }
 

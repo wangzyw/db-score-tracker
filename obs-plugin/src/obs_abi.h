@@ -101,10 +101,34 @@ struct video_scale_info {
     enum video_colorspace colorspace;
 };
 
+#define OBS_SOURCE_VIDEO       (1u << 0)
+#define OBS_SOURCE_AUDIO       (1u << 1)
+#define OBS_SOURCE_ASYNC       (1u << 2)
+#define OBS_SOURCE_ASYNC_VIDEO (OBS_SOURCE_ASYNC | OBS_SOURCE_VIDEO)
+
 struct video_data {
     uint8_t *data[MAX_AV_PLANES];
     uint32_t linesize[MAX_AV_PLANES];
     uint64_t timestamp;
+};
+
+struct obs_source_frame {
+    uint8_t *data[MAX_AV_PLANES];
+    uint32_t linesize[MAX_AV_PLANES];
+    uint32_t width;
+    uint32_t height;
+    uint64_t timestamp;
+    enum video_format format;
+    float color_matrix[16];
+    bool full_range;
+    uint16_t max_luminance;
+    float color_range_min[3];
+    float color_range_max[3];
+    bool flip;
+    uint8_t flags;
+    uint8_t trc;
+    volatile long refs;
+    bool prev_frame;
 };
 
 // Prefix of OBS 33.x struct obs_source_info (obs_register_source_s uses sizeof(*info))
@@ -132,6 +156,8 @@ void obs_add_raw_video_callback(
 void obs_remove_raw_video_callback(
     void (*callback)(void *param, struct video_data *frame),
     void *param);
+void obs_source_output_video(obs_source_t *source, const struct obs_source_frame *frame);
+uint64_t os_gettime_ns(void);
 
 obs_properties_t *obs_properties_create(void);
 obs_property_t *obs_properties_add_bool(obs_properties_t *props, const char *name, const char *description);

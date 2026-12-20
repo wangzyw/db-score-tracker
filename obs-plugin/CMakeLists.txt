@@ -5,11 +5,14 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(APPLE)
+  enable_language(OBJCXX)
+  set(CMAKE_OBJCXX_STANDARD 17)
   set(OBS_FRAMEWORK_DIR "/Applications/OBS.app/Contents/Frameworks" CACHE PATH "Path to OBS.app Frameworks")
   add_library(iidx-dog-tracker MODULE
     src/plugin_main.cpp
     src/iidx_vision.cpp
     src/song_catalog_macos.mm
+    src/select_overlay_macos.mm
     src/ocr_apple_vision.mm
     src/http_client_macos.mm
   )
@@ -25,5 +28,6 @@ if(APPLE)
     "-framework Foundation"
     "-framework Vision"
     "-framework CoreGraphics"
+    "-framework CoreText"
   )
 endif()
