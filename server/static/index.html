@@ -789,13 +789,24 @@
         <p>在选曲画面显示 DBR / DBM 灯和评级，结算后自动同步成绩。无需 Python 或 WebSocket。</p>
         <div class="obs-platforms">
           <article class="obs-windows">
-            <h3>Windows x64 <small>v0.0.3 Preview</small></h3>
+            <h3>Windows x64 <small>v0.0.5 Preview</small></h3>
             <p>构建目标：OBS Studio 33.0.3 Windows x64</p>
             <div class="obs-actions">
-              <a class="btn-primary" href="/downloads/obs/iidx-dog-tracker-0.0.3-windows-x64-preview.zip" download>下载 Windows 预览版</a>
-              <a href="/downloads/obs/iidx-dog-tracker-0.0.3-windows-x64-preview.zip.sha256" download>SHA-256</a>
+              <a class="btn-primary" href="/downloads/obs/iidx-dog-tracker-0.0.5-windows-x64-preview.zip" download>下载 Windows 预览版</a>
+              <a href="/downloads/obs/iidx-dog-tracker-0.0.5-windows-x64-preview.zip.sha256" download>SHA-256</a>
             </div>
             <p class="obs-notice">未经代码签名；已完成编译和链接，尚未在 Windows OBS 中实测。请勿关闭系统安全功能。若被拦截，使用下方浏览器面板。</p>
+            <details class="obs-change-log">
+              <summary>v0.0.5 更新记录</summary>
+              <ul>
+                <li>Debug Mode 默认开启，结算识别失败时留存本地截图。</li>
+                <li>默认保留最近 5 次插件会话，含没有截图的会话；0 或负数不清理。</li>
+                <li>截图可加已确认的曲目表难度；原始像素可还原，不影响直播叠加。</li>
+                <li>可选保存识别成功的结算截图，默认关闭；不改变推分流程。</li>
+              </ul>
+              <a href="/downloads/obs/iidx-dog-tracker-0.0.5-changelog.md">完整更新记录</a> ·
+              <a href="/downloads/obs/iidx-dog-tracker-0.0.3-windows-x64-preview.zip" download>旧版 v0.0.3</a>
+            </details>
           </article>
           <article>
             <h3>macOS · Windows ARM64</h3>
@@ -1381,6 +1392,7 @@ python3 iidx_dog_obs_pusher_*.py</code></pre>
   </div>
 
   <script src="/vendor/tesseract/tesseract.min.js"></script>
+  <script src="/lamp-rules.js?v=20261215_v1"></script>
   <script src="/local-recognition.js?v=20261208_169_v13"></script>
   <script src="/i18n.js?v=20261215_obs2win"></script>
   <script src="/app.js?v=20261215_obs2win"></script>

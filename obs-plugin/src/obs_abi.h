@@ -160,6 +160,11 @@ void obs_source_output_video(obs_source_t *source, const struct obs_source_frame
 uint64_t os_gettime_ns(void);
 
 obs_properties_t *obs_properties_create(void);
+obs_property_t *obs_properties_get(obs_properties_t *, const char *);
+void obs_property_set_visible(obs_property_t *, bool);
+void obs_property_set_long_description(obs_property_t *, const char *);
+typedef bool (*obs_property_modified_t)(obs_properties_t *, obs_property_t *, obs_data_t *);
+void obs_property_set_modified_callback(obs_property_t *, obs_property_modified_t);
 obs_property_t *obs_properties_add_bool(obs_properties_t *props, const char *name, const char *description);
 obs_property_t *obs_properties_add_int(obs_properties_t *props, const char *name, const char *description, int min, int max, int step);
 obs_property_t *obs_properties_add_float(obs_properties_t *props, const char *name, const char *description, double min, double max, double step);

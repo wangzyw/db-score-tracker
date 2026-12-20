@@ -17,6 +17,7 @@ OBS_DECLARE_MODULE()
 #endif
 #include "http_client.hpp"
 #include "iidx_vision.hpp"
+#include "result_debug.hpp"
 #include "select_overlay.hpp"
 #include "select_probe.hpp"
 #include "song_catalog.hpp"
@@ -39,14 +40,19 @@ namespace {
 obs_module_t *g_obs_module = nullptr;
 #endif
 
+// One writer/session per OBS module startup, regardless of source count.
+std::shared_ptr<iidx::ResultDebugWriter> g_result_debug;
+std::atomic<uint64_t> g_debug_source_sequence{0};
 
 struct TrackerContext {
     obs_source_t *source = nullptr;
 
+    const uint64_t debug_source_id = ++g_debug_source_sequence;
 
     // Config protected by cfg_mtx
     std::mutex cfg_mtx;
     bool enabled = true;
+    iidx::ResultDebugPreferences debug;
     std::string server_url = "https://iidx.dog";
     int user_id = 1;
     std::string api_token;
@@ -140,6 +146,8 @@ void worker_loop(TrackerContext *ctx) {
 #endif
     iidx::SongCatalog catalog;
     iidx::PendingStore pending;
+    const auto result_debug = std::atomic_load(&g_result_debug);
+    iidx::ResultDebugEpisode result_debug_episode;
     iidx::TailBatch batch;
     batch.samples.resize(iidx::TailBatch::capacity);
     iidx::TierScoreStore tier_store;
@@ -217,6 +225,7 @@ void worker_loop(TrackerContext *ctx) {
         uint64_t overlay_epoch = 0;
         double idle_iv = 5.0, fast_iv = 0.25;
         int idle_timeout_m = 5;
+        iidx::ResultDebugPreferences debug_prefs;
         {
             std::lock_guard<std::mutex> lk(ctx->cfg_mtx);
             server_url = ctx->server_url;
@@ -228,6 +237,7 @@ void worker_loop(TrackerContext *ctx) {
             idle_iv = std::max(1.0, ctx->idle_interval_sec);
             fast_iv = std::max(0.20, std::min(1.0, ctx->fast_interval_sec));
             idle_timeout_m = std::max(1, ctx->idle_timeout_min);
+            debug_prefs = ctx->debug;
         }
         if (overlay_epoch != seen_overlay_epoch) {
             seen_overlay_epoch = overlay_epoch;
@@ -295,6 +305,17 @@ void worker_loop(TrackerContext *ctx) {
             out = tracker->process_frame(work_buf.data(), 1920, 1080, 1920 * 4, side, !is_select_frame);
         }
         was_waiting_result = (out.state == "PLAY" || out.waiting_result);
+        if (out.state == "PLAY") {
+            result_debug_episode.play(tracker->session_id());
+        } else if (out.state == "RESULT") {
+            const auto *evidence = iidx::result_debug_choice(debug_prefs, out);
+            result_debug_episode.result(std::chrono::steady_clock::now(), evidence != nullptr, [&] {
+                if (!result_debug) return false;
+                auto tier = debug_prefs.difficulty_overlay
+                    ? iidx::result_debug_tier_label(tier_store, *evidence) : std::string{};
+                return result_debug->capture(ctx->debug_source_id, work_buf, *evidence, std::move(tier));
+            });
+        }
         {
             std::lock_guard<std::mutex> guard(ctx->frame_mtx);
             if (!ctx->tail.ready()) {
@@ -422,9 +443,24 @@ void src_get_defaults(obs_data_t *settings) {
     obs_data_set_default_double(settings, "idle_interval_sec", 5.0);
     obs_data_set_default_double(settings, "fast_interval_sec", 0.25);
     obs_data_set_default_int(settings, "idle_timeout_min", 5);
+    obs_data_set_default_bool(settings, "debug_mode", true);
+    obs_data_set_default_int(settings, "debug_session_retain", iidx::ResultDebugWriter::default_session_limit);
+    obs_data_set_default_bool(settings, "debug_difficulty_overlay", true);
+    obs_data_set_default_bool(settings, "debug_successful_recognition", false);
 }
 
-obs_properties_t *src_get_properties(void *) {
+void set_debug_children_visible(obs_properties_t *props, bool visible) {
+    for (const char *name : {"debug_session_retain", "debug_difficulty_overlay",
+                             "debug_successful_recognition"})
+        if (auto *p = obs_properties_get(props, name)) obs_property_set_visible(p, visible);
+}
+
+bool on_debug_mode_modified(obs_properties_t *props, obs_property_t *, obs_data_t *settings) {
+    set_debug_children_visible(props, obs_data_get_bool(settings, "debug_mode"));
+    return true;
+}
+
+obs_properties_t *src_get_properties(void *data) {
     obs_properties_t *props = obs_properties_create();
     obs_properties_add_bool(props, "enabled", "启用自动识别与推分");
     obs_properties_add_text(props, "server_url", "服务器地址", OBS_TEXT_DEFAULT);
@@ -443,6 +479,24 @@ obs_properties_t *src_get_properties(void *) {
     obs_properties_add_float(props, "idle_interval_sec", "待机巡检间隔 (秒)", 1.0, 15.0, 0.5);
     obs_properties_add_float(props, "fast_interval_sec", "曲末/结算高速间隔 (秒)", 0.20, 1.0, 0.05);
     obs_properties_add_int(props, "idle_timeout_min", "无游玩退回待机超时 (分钟)", 1, 30, 1);
+    auto *debug = obs_properties_add_bool(props, "debug_mode", "Debug Mode");
+    obs_property_set_long_description(debug, "Screenshot on failed recognition");
+    auto *retain = obs_properties_add_int(props, "debug_session_retain", "Session Retain",
+        std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), 1);
+    obs_property_set_long_description(retain,
+        "Number of whole plugin startup-to-stop sessions to keep, including sessions with no screenshots. "
+        "0 or negative: never clean up. Cleanup runs on plugin shutdown.");
+    auto *tier = obs_properties_add_bool(props, "debug_difficulty_overlay", "Add Difficulty Overlay");
+    obs_property_set_long_description(tier,
+        "Add the known chart tier next to the title on saved screenshots only.");
+    auto *ok = obs_properties_add_bool(props, "debug_successful_recognition", "Screenshot on Successful Recognition");
+    obs_property_set_long_description(ok,
+        "Also save a recognized result before upload; earlier failed evidence for the same play is kept instead.");
+    obs_property_set_modified_callback(debug, on_debug_mode_modified);
+    if (auto *ctx = static_cast<TrackerContext *>(data)) {
+        std::lock_guard<std::mutex> lock(ctx->cfg_mtx);
+        set_debug_children_visible(props, ctx->debug.enabled);
+    }
     return props;
 }
 
@@ -450,6 +504,14 @@ void src_update(void *data, obs_data_t *settings) {
     auto *ctx = static_cast<TrackerContext *>(data);
     if (!ctx) return;
     std::lock_guard<std::mutex> lk(ctx->cfg_mtx);
+    ctx->debug.enabled = obs_data_get_bool(settings, "debug_mode");
+    const auto retain = obs_data_get_int(settings, "debug_session_retain");
+    ctx->debug.retain = static_cast<int>(std::clamp<long long>(retain,
+        std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
+    ctx->debug.difficulty_overlay = obs_data_get_bool(settings, "debug_difficulty_overlay");
+    ctx->debug.successful = obs_data_get_bool(settings, "debug_successful_recognition");
+    if (const auto writer = std::atomic_load(&g_result_debug))
+        writer->update_source(ctx->debug_source_id, ctx->debug);
     const auto old_mode = ctx->overlay_mode;
     const auto old_user = ctx->user_id;
     const auto old_url = ctx->server_url;
@@ -559,6 +621,16 @@ IIDX_EXPORT const char *obs_module_description(void) {
 }
 
 IIDX_EXPORT bool obs_module_load(void) {
+    try {
+        auto writer = std::make_shared<iidx::ResultDebugWriter>(
+            iidx::result_debug_root(), [](bool ok, const std::string &message) {
+                blog(ok ? LOG_INFO : LOG_WARNING, "[IIDXDOG] RESULT debug %s: %s",
+                     ok ? "saved for local review" : "could not save", message.c_str());
+            });
+        std::atomic_store(&g_result_debug, std::move(writer));
+    } catch (const std::exception &e) {
+        blog(LOG_WARNING, "[IIDXDOG] RESULT debug could not start: %s", e.what());
+    }
     obs_register_source_s(&g_source_info, sizeof(g_source_info));
 #ifdef _WIN32
     blog(LOG_INFO, "[IIDXDOG] Plugin loaded (C++17 + Tesseract, Windows x64).");
@@ -569,6 +641,8 @@ IIDX_EXPORT bool obs_module_load(void) {
 }
 
 IIDX_EXPORT void obs_module_unload(void) {
+    auto writer = std::atomic_exchange(&g_result_debug, std::shared_ptr<iidx::ResultDebugWriter>{});
+    if (writer) writer->stop();
     blog(LOG_INFO, "[IIDXDOG] Plugin unloaded.");
 }
 

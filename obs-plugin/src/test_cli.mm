@@ -169,6 +169,12 @@ int main(int argc, char **argv) {
         std::cout << "\n=== " << argv[i] << " (" << ms << " ms) ===\n";
         std::cout << "State: " << out.state << " | Summary: " << out.status_summary
                   << " | DP Graph Bar(2P): " << (has_graph_2p ? "YES" : "NO") << "\n";
+        if (out.debug_result) {
+            const auto &e = *out.debug_result;
+            std::cout << "RESULT debug: " << e.reason << " [" << e.side << "] raw EX/PG/GR/GD/BD/PR="
+                      << e.raw.ex << "/" << e.raw.pg << "/" << e.raw.gr << "/" << e.raw.gd << "/"
+                      << e.raw.bd << "/" << e.raw.pr << " rejected_rows=" << e.rejected_rows << "\n";
+        }
         if (out.new_score) {
             std::cout << "JSON: " << out.new_score->to_json(1) << "\n";
         }
