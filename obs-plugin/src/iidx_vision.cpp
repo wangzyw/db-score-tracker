@@ -1,5 +1,6 @@
 #include "iidx_vision.hpp"
 #include "dp_badge_tpl.hpp"
+#include "lamp_rules.hpp"
 #include "ocr_engine.hpp"
 
 #include <algorithm>
@@ -24,7 +25,7 @@ struct Rect { int x, y, w, h; };
 constexpr Box PLAY_GAUGEPERCENT = {902, 217, 98, 33};
 constexpr Box PLAY_GAUGE        = {729, 170, 459, 34};
 constexpr Box PLAY_HEADER       = {1541, 975, 369, 60};
-constexpr Box PLAY_DIFFICULTY   = {1668, 890, 197, 52};
+constexpr Box PLAY_DIFFICULTY   = {1668, 914, 197, 28}; // chart type only; exclude the numeric LV row
 constexpr Box PLAY_PGREAT       = {1626, 213, 62, 16};
 constexpr Box PLAY_GREAT        = {1626, 197, 62, 16};
 constexpr Box PLAY_GOOD         = {1626, 181, 62, 16};
@@ -37,7 +38,6 @@ constexpr Box PLAY_SLOW         = {1692, 132, 75, 18};
 constexpr Box RESULT_GAUGE      = {1368, 751, 504, 259};
 constexpr Box RESULT_OPTION     = {1492, 726, 377, 21};
 constexpr Box RESULT_CLEARTYPE  = {1704, 637, 164, 30};
-constexpr Box RESULT_CENTER_FAIL = {550, 440, 820, 200};
 constexpr Box RESULT_SCORE      = {1705, 498, 164, 37};
 constexpr Box RESULT_PGREAT     = {1721, 274, 134, 21};
 constexpr Box RESULT_GREAT      = {1721, 246, 134, 21};
@@ -62,6 +62,17 @@ Rect to_rect(Box b, const std::string &side, bool translate_1p, bool mirror_1p =
     int w = std::min(b.w, REF_W - x);
     int h = std::min(b.h, REF_H - y);
     return {x, y, std::max(1, w), std::max(1, h)};
+}
+
+// The six 1P judge values are not an exact mirror of the 2P numerals.
+// Keep their row positions and crop only the numerals to the right of the labels.
+Rect play_detail_rect(Box box, const std::string &side) {
+    if (side == "1P" && box.x == PLAY_PGREAT.x) {
+        box.x = 264;
+        box.w = 64;
+        return to_rect(box, side, false);
+    }
+    return to_rect(box, side, false, true);
 }
 
 // Crop a Rect from 1920x1080 BGRA into a tight BGRA buffer (optionally 2x upscaled for OCR)
@@ -139,7 +150,7 @@ std::vector<CompBox> connected_components(const std::vector<uint8_t> &mask, int 
 
 enum class SegMode { Default, Cyan, Judge, PureWhite };
 
-int decode_7segment(const uint8_t *bgra, int stride, Rect r, SegMode mode) {
+int decode_7segment(const uint8_t *bgra, int stride, Rect r, SegMode mode, bool *rejected = nullptr) {
     int w = r.w, h = r.h;
     std::vector<uint8_t> mask((size_t)w * h, 0);
     if (mode == SegMode::Cyan) {
@@ -213,8 +224,8 @@ int decode_7segment(const uint8_t *bgra, int stride, Rect r, SegMode mode) {
     std::sort(boxes.begin(), boxes.end(), [](const CompBox &a, const CompBox &b) { return a.x < b.x; });
 
     static const std::map<std::string, int> seg_map = {
-        {"1111110", 0}, {"1110110", 0}, {"0110000", 1}, {"1101101", 2}, {"1111001", 3},
-        {"0110011", 4}, {"1011011", 5}, {"1011111", 6}, {"1110000", 7},
+        {"1111110", 0}, {"1110110", 0}, {"0110000", 1}, {"1101101", 2}, {"1101111", 2},
+        {"1111001", 3}, {"0110011", 4}, {"1011011", 5}, {"1011111", 6}, {"1110000", 7},
         {"1110010", 7}, {"1111111", 8}, {"1111011", 9}, {"1110011", 9}
     };
 
@@ -239,14 +250,23 @@ int decode_7segment(const uint8_t *bgra, int stride, Rect r, SegMode mode) {
         };
         std::string key;
         key.push_back(mean_r(0, 3, 6, 17) > 70 ? '1' : '0');
-        key.push_back(mean_r(3, 6, 19, 23) > 70 ? '1' : '0');
+        // RESULT timing/CB glyphs are short: the old right-upper box can
+        // graze the middle bar of a 6. Move only this box up two rows and
+        // require five of its eight cells. Preserve the Judge/Cyan masks.
+        const bool upper_right = mode == SegMode::PureWhite
+            ? mean_r(2, 4, 19, 23) >= (255.0 * 5 / 8)
+            : mean_r(4, 6, 19, 23) > 70;
+        key.push_back(upper_right ? '1' : '0');
         key.push_back(mean_r(10, 12, 19, 23) > 70 ? '1' : '0');
         key.push_back(mean_r(12, 15, 6, 17) > 70 ? '1' : '0');
         key.push_back(mean_r(10, 12, 0, 4) > 70 ? '1' : '0');
         key.push_back(mean_r(4, 6, 0, 4) > 70 ? '1' : '0');
-        key.push_back(mean_r(6, 10, 6, 17) > 70 ? '1' : '0');
+        // This window is 11x4: a clean thin horizontal stroke can occupy
+        // exactly one full row. Contrast and all other segment gates stay.
+        key.push_back(mean_r(6, 10, 6, 17) >= (255.0 * 11 / 44) ? '1' : '0');
         auto it = seg_map.find(key);
         if (it != seg_map.end()) digits.push_back((char)('0' + it->second));
+        else if (rejected && b.w >= 8 && b.h >= 9) *rejected = true; // numeral-sized non-noise component
     }
     return digits.empty() || digits.size() > 4 ? -1 : std::stoi(digits);
 }
@@ -320,27 +340,30 @@ int decode_play_detail(const uint8_t *bgra, int stride, Rect r) {
 struct ResultGaugeInfo {
     bool has_gauge = false;
     bool is_hard = false;
+    bool is_assist = false; // true ONLY for 60%-border ASSIST EASY panel; false for 80%-border EASY/NORMAL
     bool in_red_zone = false;
-    int gauge_pct = 0;
+    int gauge_pct = -1;     // -1 when gauge box is not visible (never misleadingly 0%)
 };
 
 ResultGaugeInfo analyze_result_gauge(const uint8_t *bgra, int stride, const std::string &side) {
     Rect r = to_rect(RESULT_GAUGE, side, true);
     int w = r.w, h = r.h;
-    int bot_red = 0, bot_grn = 0, bot_tot = 0;
+    int bot_red = 0, bot_grn = 0, bot_blu = 0, bot_tot = 0;
     for (int y = h / 2; y < h - 4; y += 2) {
         const uint8_t *row = bgra + (size_t)(r.y + y) * stride + r.x * 4;
         for (int x = (int)(w * 0.15); x < (int)(w * 0.85); x += 2) {
             int b = row[x * 4], g = row[x * 4 + 1], rv = row[x * 4 + 2];
             ++bot_tot;
-            if (rv > 55 && rv - g >= 18 && rv - b >= 18) ++bot_red;
-            else if (g > 35 && g - rv >= 8) ++bot_grn;
+            if (rv > 22 && rv - g >= 10 && rv - b >= 10) ++bot_red;
+            else if (g > 18 && g - rv >= 6) ++bot_grn;
+            else if (b > 28 && b - rv >= 10) ++bot_blu;
         }
     }
     bool is_hard = (double)bot_red / std::max(1, bot_tot) > 0.35;
-    bool has_g = is_hard || ((double)bot_grn / std::max(1, bot_tot) > 0.25);
+    bool is_normal_blue = (double)bot_blu / std::max(1, bot_tot) > 0.25 && bot_blu > bot_grn;
+    bool has_g = is_hard || ((double)(bot_grn + bot_blu) / std::max(1, bot_tot) > 0.25);
     if (!has_g) return {};
-    if (is_hard) return {true, true, false, 100};
+    if (is_hard) return {true, true, false, false, 100};
 
     int xlo = (int)(w * 0.22), xhi = (int)(w * 0.82);
     auto med_row = [&](int y, int ch_off) {
@@ -353,11 +376,12 @@ ResultGaugeInfo analyze_result_gauge(const uint8_t *bgra, int stride, const std:
     };
     int y_red_top = 4;
     for (int y = 0; y < (int)(h * 0.25); ++y) {
-        if (med_row(y, 2) - med_row(y, 1) >= 18) { y_red_top = y; break; }
+        if (med_row(y, 2) - std::max(med_row(y, 1), med_row(y, 0)) >= 14) { y_red_top = y; break; }
     }
+    int lower_ch = is_normal_blue ? 0 : 1; // B channel for NORMAL blue gauge, G for EASY/ASSIST green
     int border_y = (int)(h * 0.24);
     for (int y = y_red_top + 8; y < (int)(h * 0.70); ++y) {
-        if (med_row(y, 1) > med_row(y, 2) + 5) { border_y = y; break; }
+        if (med_row(y, lower_ch) > med_row(y, 2) + 5) { border_y = y; break; }
     }
     double border_ratio = (double)(border_y - y_red_top) / std::max(1, h - 6 - y_red_top);
     int border_pct = (border_ratio >= 0.32) ? 60 : 80;
@@ -398,7 +422,9 @@ ResultGaugeInfo analyze_result_gauge(const uint8_t *bgra, int stride, const std:
         pct = std::max(0, std::min(100, pct));
     }
     bool is_assist = (border_ratio >= 0.32);
-    return {true, false, (!is_assist || pct >= 79), pct};
+    // An 80%-border EASY/NORMAL gauge that cleared is ALWAYS >= 80%; only 60%-border ASSIST needs pct >= 79 check!
+    if (!is_assist && pts.empty()) pct = 84;
+    return {true, false, is_assist, (!is_assist || pct >= 79), pct};
 }
 
 bool detect_cleartype_failed(const uint8_t *bgra, int stride, const std::string &side) {
@@ -442,6 +468,47 @@ std::string classify_diff_color(const uint8_t *bgra, int stride, Rect r, bool in
     return "NORMAL";
 }
 
+// Dedicated PLAY plate at the fixed top-corner position, not a SELECT level
+// square and not the dim unoccupied side. The fill extends across the two
+// wings and horizontal rails; requiring the same hue across that shape
+// rejects isolated text, the purple frame line and broad artwork fills.
+bool has_play_difficulty_plate(const uint8_t *bgra, int stride, const std::string &side) {
+    const Rect r = to_rect(PLAY_DIFFICULTY, side, false, side == "1P");
+    auto color = [&](int x, int y) {
+        const auto *p = bgra + (r.y + y) * stride + (r.x + x) * 4;
+        int h,s,v;
+        rgb_to_hsv(p[2],p[1],p[0],h,s,v);
+        if (s < 100 || v < 55) return 0;
+        if (h <= 9 || h >= 170) return 1;  // ANOTHER
+        if (h >= 12 && h <= 38) return 2; // HYPER
+        if (h >= 39 && h <= 88) return 3; // BEGINNER
+        if (h >= 89 && h <= 127) return 4; // NORMAL
+        if (h >= 128 && h <= 165) return 5; // LEGGENDARIA
+        return 0;
+    };
+    int left[6]{}, right[6]{}, rails[6]{}, outer[6]{}, dark_edge = 0;
+    for (int y = 7; y <= 21; y += 3) {
+        for (int x = 17; x <= 41; x += 4) ++left[color(x,y)];
+        for (int x = 155; x <= 179; x += 4) ++right[color(x,y)];
+    }
+    for (int x = 29; x <= 167; x += 6) {
+        for (int y : {4, 6, 23, 25}) ++rails[color(x,y)];
+        for (int y : {-4, -2, 29, 31}) ++outer[color(x,y)];
+        // At least one dark outline rail. Its sampled pixels are outside
+        // the saturated badge body even when the fill itself is dim.
+        for (int y : {1, 27}) {
+            const auto *p = bgra + (r.y+y)*stride + (r.x+x)*4;
+            dark_edge += std::max({p[0],p[1],p[2]}) < 58;
+        }
+    }
+    if (dark_edge < 17) return false;
+    for (int c = 1; c <= 5; ++c) {
+        if (left[c] >= 20 && right[c] >= 20 && rails[c] >= 47 &&
+            rails[c] >= outer[c] + 29) return true;
+    }
+    return false;
+}
+
 std::string compute_dj_level(double rate) {
     if (rate >= 88.89) return "AAA";
     if (rate >= 77.78) return "AA";
@@ -454,6 +521,75 @@ std::string compute_dj_level(double rate) {
 }
 
 } // namespace
+
+BattleOptions parse_battle_options(const std::string &text) {
+    std::string key;
+    for (unsigned char c : text) {
+        if (c == '0') c = 'O';
+        if (c == '1') c = 'I';
+        if (std::isalnum(c)) key += (char)std::toupper(c);
+    }
+    auto has = [&](const char *s) { return key.find(s) != std::string::npos; };
+    BattleOptions o;
+    o.battle = has("BATT") || has("ATTLE");
+    o.ascr = has("ASCR") || has("AUTOSCR");
+    bool mir = has("MIR"), ran = has("RAN");
+    if (mir && ran) { o.conflict = true; return o; }
+    if (mir) o.mode = "DBM";
+    if (ran) o.mode = "DBR";
+    if (has("MIROFF")) o.mirror = "MIR/OFF";
+    else if (has("OFFMIR")) o.mirror = "OFF/MIR";
+    else if (has("MIRMIR")) o.mirror = "MIR/MIR";
+    else if (has("RANRAN")) o.mirror = "RAN/RAN";
+    o.complete = has("BATTLE") && !o.mirror.empty();
+    return o;
+}
+
+// Only combine evidence from a single option line, side and PLAY generation.
+// A lone MIR/RAN also occurs in ordinary DP; BATTLE alone says nothing about mode.
+static BattleOptions read_options(const uint8_t *p, int stride, int h) {
+    auto buf = crop_bgra(p, stride, {0,0,OptionBand::w,h},2);
+    BattleOptions best;
+    for (const auto &line : ocr_recognize_bgra(buf.data(),OptionBand::w*2,h*2,OptionBand::w*8,false)) {
+        if (line.confidence < .45f) continue;
+        auto o = parse_battle_options(line.text);
+        if (!o.battle) continue;
+        if (o.complete || o.conflict) return o;
+        if (!best.battle || !o.mode.empty()) best = o;
+    }
+    return best;
+}
+
+void IidxStreamTracker::note_music_select_boundary() {
+    if (play_session_) play_session_->tail_closed = true;
+}
+
+void IidxStreamTracker::accept_tail(const TailBatch &batch, const std::string &side) {
+    if (!play_session_ || batch.session != session_id_ ||
+        Clock::now() - play_session_->last_seen >= std::chrono::seconds(25)) return;
+    auto &ps = *play_session_;
+    ps.tail_closed = true;
+    if (batch.shutter) saw_nonblack_after_play_ = true;
+    else if (!saw_nonblack_after_play_) saw_black_after_play_ = true;
+    if (ps.is_battle == 0) return;
+    const auto &locked = side == "1P" || side == "2P" ? side : ps.side;
+    if (locked.empty()) return;
+    const size_t n = std::min(batch.count,TailBatch::capacity);
+    // Sample up to four distinct instants, latest first, on the PLAY side only.
+    for (int s=0;s<2;++s) {
+        if ((locked=="1P" && !s) || (locked=="2P" && s)) continue;
+        BattleOptions best;
+        for (size_t k=0; k<n; k+=std::max<size_t>(1,(n+3)/4)) {
+            const auto &band=batch.samples[(batch.count-1-k)%TailBatch::capacity][s];
+            auto o=read_options(band.bytes.data(),OptionBand::w*4,OptionBand::h);
+            if (!o.battle || o.mode.empty() || o.conflict) continue;
+            if (!best.mode.empty() && o.mode!=best.mode) { best={}; break; }
+            if (best.mode.empty() || o.complete || o.ascr) best=o;
+            if (o.complete && o.ascr) break;
+        }
+        ps.early[s]=best;
+    }
+}
 
 std::string ScoreRecord::to_json(int user_id) const {
     std::ostringstream oss;
@@ -468,9 +604,11 @@ std::string ScoreRecord::to_json(int user_id) const {
         << "\"level\":" << level << ","
         << "\"notes\":" << notes << ","
         << "\"battle_type\":\"" << json_escape(battle_type) << "\","
-        << "\"mirror_type\":\"" << json_escape(mirror_type) << "\","
-        << "\"has_ascr\":" << (has_ascr ? "true" : "false") << ","
-        << "\"clear_lamp\":\"" << json_escape(clear_lamp) << "\","
+        << "\"mirror_type\":" << (mirror_type.empty() ? "null" : "\"" + json_escape(mirror_type) + "\"") << ","
+        << "\"mirror_desc\":" << (mirror_type.empty() ? "null" : "\"" + json_escape(mirror_type) + "\"") << ","
+        << "\"has_ascr\":" << (!ascr_known ? "null" : has_ascr ? "true" : "false") << ","
+        << "\"clear_lamp\":" << (clear_lamp.empty() ? "null" : "\"" + json_escape(clear_lamp) + "\"") << ","
+        << "\"displayed_lamp\":" << (clear_lamp.empty() ? "null" : "\"" + json_escape(clear_lamp) + "\"") << ","
         << "\"true_lamp\":\"" << json_escape(true_lamp) << "\","
         << "\"lamp_reason\":\"" << json_escape(lamp_reason) << "\","
         << "\"dj_level\":\"" << json_escape(dj_level) << "\","
@@ -512,6 +650,27 @@ bool IidxStreamTracker::detect_graph_info_bar(const uint8_t *bgra, int stride, c
     return orange > 2500;
 }
 
+bool IidxStreamTracker::is_song_progress_near_end(const uint8_t *bgra, int stride) {
+    // DP outer lane S->E song progress tracks at 1920x1080:
+    // Left track x=431..439, Right track x=1477..1485; bottom ~15% near 'E' is y=575..680.
+    // Glowing amber/orange cursor: H in [8, 32], S > 100, V > 130 (~25-60 pixels per side).
+    int l_cnt = 0, r_cnt = 0;
+    for (int y = 575; y <= 680; ++y) {
+        const uint8_t *row = bgra + (size_t)y * stride;
+        for (int x = 431; x <= 439; ++x) {
+            int H, S, V;
+            rgb_to_hsv(row[x * 4 + 2], row[x * 4 + 1], row[x * 4], H, S, V);
+            if (H >= 8 && H <= 32 && S > 100 && V > 130) ++l_cnt;
+        }
+        for (int x = 1477; x <= 1485; ++x) {
+            int H, S, V;
+            rgb_to_hsv(row[x * 4 + 2], row[x * 4 + 1], row[x * 4], H, S, V);
+            if (H >= 8 && H <= 32 && S > 100 && V > 130) ++r_cnt;
+        }
+    }
+    return (l_cnt >= 10 || r_cnt >= 10);
+}
+
 double IidxStreamTracker::match_dp_result_badge(const uint8_t *bgra, int stride) {
     // Sub-millisecond TM_CCOEFF_NORMED on bottom-center DP triangle ROI (x: 915..1005, y: 1020..1065)
     constexpr int RX = 915, RY = 1020, RW = 90, RH = 45;
@@ -524,9 +683,9 @@ double IidxStreamTracker::match_dp_result_badge(const uint8_t *bgra, int stride)
         }
     }
     // Precompute zero-mean template & norm once
-    static double tpl_zm[kDpBadgeH * kDpBadgeW];
-    static double tpl_norm = 0.0;
-    static bool tpl_init = false;
+    static thread_local double tpl_zm[kDpBadgeH * kDpBadgeW];
+    static thread_local double tpl_norm = 0.0;
+    static thread_local bool tpl_init = false;
     if (!tpl_init) {
         double mean = 0.0;
         for (int i = 0; i < kDpBadgeH * kDpBadgeW; ++i) mean += kDpBadgeTpl[i];
@@ -586,23 +745,40 @@ bool IidxStreamTracker::is_black_transition(const uint8_t *bgra, int stride) {
 }
 
 std::optional<ScoreRecord> IidxStreamTracker::build_play_idle_fallback() {
-    if (!play_session_ || play_session_->is_battle == 0 || !play_session_->matched_song) return std::nullopt;
-    const auto &ps = *play_session_;
-    const auto &d = ps.best_details;
-    if (d.ex < 200) return std::nullopt;
-    const auto &song = *ps.matched_song;
+    auto compute_fallback_lamp = [&](const PlaySession &ps) -> std::string {
+        GaugePanelType pg = ps.ever_exh
+            ? GaugePanelType::ExHard
+            : (ps.ever_hard ? GaugePanelType::Hard : gauge_panel_from_string(ps.gauge_type));
+        return resolve_fallback_lamp(pg, ps.last_pct, ps.ever_reached_end, saw_black_after_play_);
+    };
 
-    std::string lamp = "FAILED";
-    if (ps.last_pct > 0) {
-        // PLAY -> 黑屏 (无前置非黑屏关门) = 正常打完；PLAY -> 非黑屏关门 -> 黑屏 = 中途死血
-        if (ps.ever_exh) lamp = saw_black_after_play_ ? "EXH-CLEAR" : "FAILED";
-        else if (ps.ever_hard) lamp = saw_black_after_play_ ? "H-CLEAR" : "FAILED";
-        else if (ps.last_pct >= 80) lamp = "E-CLEAR";
-        else if (ps.gauge_type == "assist" && ps.last_pct >= 60) lamp = "A-CLEAR";
+    // Prefer exact RESULT snapshot (saved while waiting for CLEAR TYPE fade-in) over rough PLAY HUD numbers!
+    if (!play_session_ || play_session_->side.empty() || play_session_->is_battle != 1) return std::nullopt;
+    if (pending_result_snapshot_) {
+        ScoreRecord rec = *pending_result_snapshot_;
+        pending_result_snapshot_.reset();
+        std::string lamp = pending_lamp_read_ ? rec.true_lamp : compute_fallback_lamp(*play_session_);
+        rec.true_lamp = lamp;
+        rec.clear_lamp = lamp == "FAILED" ? lamp :
+            (!rec.ascr_known ? "" : rec.has_ascr ? "A-CLEAR" : lamp);
+        if (!pending_lamp_read_) rec.lamp_reason = "OBS C++ RESULT digits + PLAY fallback lamp";
+        std::string key = rec.song_key + ":" + rec.difficulty + ":" + rec.battle_type + ":" + std::to_string(rec.score) + ":" + lamp;
+        if (!rec.needs_review() && !pushed_keys_.insert(key).second) return std::nullopt;
+        return rec;
     }
-    std::string key = song.song_key + ":DBR:" + std::to_string(d.ex) + ":" + lamp;
-    if (pushed_keys_.count(key)) return std::nullopt;
-    pushed_keys_.insert(key);
+
+    if (!play_session_->matched_song) return std::nullopt;
+    const auto &ps = *play_session_;
+    // AUTO can read the corrected 1P detail for display. Keep PLAY-only
+    // submission disabled until a separate scoreboard consistency check.
+    if (ps.side_setting == "AUTO" && ps.side == "1P") return std::nullopt;
+    const auto &d = ps.best_details;
+    const auto &song = *ps.matched_song;
+    if (d.ex < 200 || (song.max_ex>0 && d.ex>song.max_ex)) return std::nullopt;
+
+    std::string lamp = compute_fallback_lamp(ps);
+    const auto &opt = ps.early[ps.side == "1P" ? 1 : 0];
+    const std::string mode = opt.mode.empty() ? "DB?" : opt.mode;
 
     ScoreRecord rec;
     rec.song_key = song.song_key;
@@ -611,10 +787,13 @@ std::optional<ScoreRecord> IidxStreamTracker::build_play_idle_fallback() {
     rec.difficulty = song.difficulty;
     rec.level = song.level;
     rec.notes = song.battle_notes;
-    rec.battle_type = "DBR";
-    rec.mirror_type = "RAN/RAN";
-    rec.has_ascr = true;
-    rec.clear_lamp = (lamp == "FAILED") ? "FAILED" : "A-CLEAR";
+    rec.battle_type = mode;
+    rec.mirror_type = opt.mirror;
+    rec.has_ascr = opt.ascr;
+    rec.ascr_known = opt.ascr; // brief/cropped evidence cannot establish absence
+    rec.clear_lamp = lamp == "FAILED" ? lamp : (opt.ascr ? "A-CLEAR" : "");
+    std::string key = song.song_key + ":" + song.difficulty + ":" + mode + ":" + std::to_string(d.ex) + ":" + lamp;
+    if (!rec.needs_review() && !pushed_keys_.insert(key).second) return std::nullopt;
     rec.true_lamp = lamp;
     rec.lamp_reason = "OBS C++ PLAY->IDLE fallback (" + ps.gauge_type + " " + std::to_string(ps.last_pct) + "%)";
     rec.score = d.ex;
@@ -626,12 +805,25 @@ std::optional<ScoreRecord> IidxStreamTracker::build_play_idle_fallback() {
     return rec;
 }
 
+std::optional<MatchedChart> IidxStreamTracker::read_play_song(
+    const uint8_t *bgra, int stride, const std::string &side) const {
+    const bool mirror = side == "1P";
+    Rect hdr = to_rect(PLAY_HEADER, side, false, mirror);
+    auto hbuf = crop_bgra(bgra, stride, hdr, 2);
+    auto text = ocr_join_lines(ocr_recognize_bgra(hbuf.data(), hdr.w * 2, hdr.h * 2, hdr.w * 8, true));
+    if (text.empty()) return std::nullopt;
+    Rect diff = to_rect(PLAY_DIFFICULTY, side, false, mirror);
+    auto dbuf = crop_bgra(bgra, stride, diff, 2);
+    const auto type = ocr_join_lines(ocr_recognize_bgra(dbuf.data(), diff.w * 2, diff.h * 2, diff.w * 8, false));
+    return catalog_.match_play_header(text, type);
+}
+
 FrameOutcome IidxStreamTracker::process_frame(
     const uint8_t *bgra,
     int width,
     int height,
     int stride_bytes,
-    const std::string &preferred_side) {
+    const std::string &preferred_side, bool play_allowed) {
     if (!bgra || width != REF_W || height != REF_H) {
         return {"IDLE", "Frame must be 1920x1080 BGRA", std::nullopt};
     }
@@ -641,17 +833,49 @@ FrameOutcome IidxStreamTracker::process_frame(
     // 1. Sub-millisecond DP triangle badge RESULT check (<0.2ms, 0 OCR, works even on faded frames & ignores SP)
     double dp_score = match_dp_result_badge(bgra, stride_bytes);
     if (dp_score >= 0.80) {
+        if (play_session_) play_session_->tail_closed = true;
         std::vector<std::string> sides;
         if (preferred_side == "1P") sides = {"1P"};
         else if (preferred_side == "2P") sides = {"2P"};
         else sides = {"2P", "1P"};
 
         std::string dbg_digits;
+        std::optional<ResultEvidence> digit_failure;
         for (const auto &side : sides) {
+            const bool recent_battle = play_session_ && play_session_->is_battle == 1 &&
+                (play_session_->side.empty() || play_session_->side == side) &&
+                now - play_session_->last_seen < std::chrono::seconds(25);
+            ResultEvidence evidence;
+            evidence.side = side;
+            evidence.badge_percent = (int)(dp_score * 100);
+            evidence.session = recent_battle ? session_id_ : 0;
+            if (recent_battle && play_session_->matched_song) {
+                evidence.title = play_session_->matched_song->title;
+                evidence.difficulty = play_session_->matched_song->difficulty;
+                evidence.song_key = play_session_->matched_song->song_key;
+            }
+            auto read_field = [&](Box box, SegMode mode, unsigned bit) {
+                bool rejected = false;
+                int value = decode_7segment(bgra, stride_bytes, to_rect(box, side, true), mode, &rejected);
+                if (rejected) evidence.rejected_rows |= 1u << bit;
+                return value;
+            };
+            auto read_secondary = [&] {
+                evidence.raw.gd = read_field(RESULT_GOOD, SegMode::Judge, 3);
+                evidence.raw.bd = read_field(RESULT_BAD, SegMode::Judge, 4);
+                evidence.raw.pr = read_field(RESULT_POOR, SegMode::Judge, 5);
+            };
+            auto advisory = [&](FrameOutcome out, std::string reason, bool eligible) {
+                if (eligible) {
+                    evidence.reason = std::move(reason);
+                    out.debug_result = evidence;
+                }
+                return out;
+            };
             auto g = analyze_result_gauge(bgra, stride_bytes, side);
-            int ex = decode_7segment(bgra, stride_bytes, to_rect(RESULT_SCORE, side, true), SegMode::Cyan);
-            int pg = decode_7segment(bgra, stride_bytes, to_rect(RESULT_PGREAT, side, true), SegMode::Judge);
-            int gr = decode_7segment(bgra, stride_bytes, to_rect(RESULT_GREAT, side, true), SegMode::Judge);
+            int ex = evidence.raw.ex = read_field(RESULT_SCORE, SegMode::Cyan, 0);
+            int pg = evidence.raw.pg = read_field(RESULT_PGREAT, SegMode::Judge, 1);
+            int gr = evidence.raw.gr = read_field(RESULT_GREAT, SegMode::Judge, 2);
             // If 7-segment dropped a digit (e.g. dimmed fade-out or upscaled JPEG), fall back to Apple Vision OCR
             if (!(ex >= 100 && pg >= 0 && gr >= 0 && ex == pg * 2 + gr)) {
                 int ex_o = ocr_digit_box(bgra, stride_bytes, to_rect(RESULT_SCORE, side, true));
@@ -673,52 +897,58 @@ FrameOutcome IidxStreamTracker::process_frame(
                 }
                 last_result_fp_ = fp;
 
-                int gd = decode_7segment(bgra, stride_bytes, to_rect(RESULT_GOOD, side, true), SegMode::Judge);
-                int bd = decode_7segment(bgra, stride_bytes, to_rect(RESULT_BAD, side, true), SegMode::Judge);
-                int pr = decode_7segment(bgra, stride_bytes, to_rect(RESULT_POOR, side, true), SegMode::Judge);
+                read_secondary();
+                int gd = evidence.raw.gd, bd = evidence.raw.bd, pr = evidence.raw.pr;
                 int miss = (bd >= 0 && pr >= 0) ? (bd + pr) : -1;
 
-                int fast = decode_7segment(bgra, stride_bytes, to_rect(RESULT_FAST, side, true), SegMode::PureWhite);
-                int slow = decode_7segment(bgra, stride_bytes, to_rect(RESULT_SLOW, side, true), SegMode::PureWhite);
-                if (gr >= 0 && gd >= 0) {
-                    int target_fs = gr + gd;
-                    if (slow >= 0 && slow <= target_fs && (fast < 0 || fast + slow != target_fs)) fast = target_fs - slow;
-                    else if (fast >= 0 && fast <= target_fs && (slow < 0 || fast + slow != target_fs)) slow = target_fs - fast;
-                }
+                const int fast = decode_7segment(bgra, stride_bytes, to_rect(RESULT_FAST, side, true), SegMode::PureWhite);
+                const int slow = decode_7segment(bgra, stride_bytes, to_rect(RESULT_SLOW, side, true), SegMode::PureWhite);
                 int cb = decode_7segment(bgra, stride_bytes, to_rect(RESULT_COMBOBREAK, side, true), SegMode::PureWhite);
                 if (cb >= 0 && miss >= 0 && cb > miss) cb = -1;
 
-                // Apple Vision OCR on USE OPTION (fast en-US)
-                Rect opt_r = to_rect(RESULT_OPTION, side, true);
-                auto opt_buf = crop_bgra(bgra, stride_bytes, opt_r, 2);
-                std::string opt_text = ocr_join_lines(ocr_recognize_bgra(opt_buf.data(), opt_r.w * 2, opt_r.h * 2, opt_r.w * 8, false));
-                std::string opt_up;
-                for (char c : opt_text) {
-                    if (std::isspace((unsigned char)c)) continue;
-                    char u = (char)std::toupper((unsigned char)c);
-                    if (u == '0') u = 'O';
-                    else if (u == '1') u = 'I';
-                    opt_up.push_back(u);
+                // Prefer the full current frame. A valid earlier line can bridge
+                // fade-out, but never transfer cached options to another chart.
+                const int si = side == "1P" ? 1 : 0;
+                auto opt = read_options(bgra + OptionBand::y*stride_bytes + OptionBand::x(si)*4,
+                                        stride_bytes, OptionBand::h);
+                if (!opt.complete && !opt.conflict) {
+                    auto r = to_rect(RESULT_OPTION,side,true);
+                    auto narrow = read_options(bgra + r.y*stride_bytes + r.x*4,stride_bytes,r.h);
+                    if (narrow.complete || !opt.battle) opt=narrow;
                 }
-
-                // Strictly require BATTLE marker (Normal DP also shows OFF/MIR or RAN/RAN!)
-                bool is_battle = (opt_up.find("BATT") != std::string::npos ||
-                                  opt_up.find("ATTLE") != std::string::npos ||
-                                  opt_up.find("TTLE") != std::string::npos);
-                if (!is_battle) {
-                    return {"RESULT", "Skipped non-BATTLE (" + opt_up + ")", std::nullopt};
+                bool used_early = false;
+                const bool matched_play_side = play_session_ && play_session_->is_battle == 1 &&
+                    play_session_->side == side && now - play_session_->last_seen < std::chrono::seconds(25);
+                if (!opt.conflict && !opt.complete && matched_play_side) {
+                    const auto &early = play_session_->early[si];
+                    if (early.battle && !early.mode.empty() && (opt.mode.empty() || opt.mode==early.mode)) {
+                        bool ascr = opt.ascr;
+                        opt=early;
+                        opt.ascr |= ascr;
+                        used_early=true;
+                    }
                 }
-                std::string battle_type = (opt_up.find("MIR") != std::string::npos) ? "DBM"
-                                        : ((opt_up.find("RAN") != std::string::npos) ? "DBR" : "DBM");
-                std::string mirror_type = "RAN/RAN";
-                if (battle_type == "DBM") {
-                    if (opt_up.find("MIR/OFF") != std::string::npos || opt_up.find("MIROFF") != std::string::npos) mirror_type = "MIR/OFF";
-                    else if (opt_up.find("MIR/MIR") != std::string::npos || opt_up.find("MIRMIR") != std::string::npos) mirror_type = "MIR/MIR";
-                    else mirror_type = "OFF/MIR";
+                if (!opt.battle || opt.conflict || opt.mode.empty()) {
+                    if (!matched_play_side) {
+                        // Ordinary DP may show the same MIR/RAN. Bound repeated
+                        // option OCR while the same unconfirmed result sits still.
+                        bool retry=++option_retries_ < 3;
+                        if (retry) last_result_fp_.clear();
+                        return advisory({"RESULT","No confirmed BATTLE options",std::nullopt,false,retry},
+                                        "battle_options_unconfirmed", recent_battle);
+                    }
+                    opt={};
+                    opt.mode="DB?";
+                    used_early=true; // require the same PLAY chart below
                 }
-                bool has_ascr = (opt_up.find("SCR") != std::string::npos || opt_up.find("ASC") != std::string::npos);
+                option_retries_=0;
+                const auto &battle_type=opt.mode;
+                evidence.mode = battle_type;
+                const auto &mirror_type=opt.mirror;
+                bool has_ascr=opt.ascr;
 
                 bool is_failed = detect_cleartype_failed(bgra, stride_bytes, side);
+                bool cleartype_pending = false;
                 if (!is_failed) {
                     // Verify CLEAR TYPE box via fast Apple Vision OCR (~5ms) so dimmed/fade-in
                     // FAILED text on HARD gauge is never mistaken for H-CLEAR!
@@ -729,34 +959,28 @@ FrameOutcome IidxStreamTracker::process_frame(
                     if (ct_txt.find("FAIL") != std::string::npos || ct_txt.find("FA1L") != std::string::npos) {
                         is_failed = true;
                     } else if (ct_txt.find("CLEAR") == std::string::npos && ct_txt.find("COMBO") == std::string::npos) {
-                        // CLEAR TYPE text has not finished fading in yet — wait for next frame instead of guessing!
-                        last_result_fp_.clear();
-                        return {"RESULT", "Waiting for CLEAR TYPE text (" + ct_txt + ")", std::nullopt};
+                        // CLEAR TYPE text hasn't finished fading in yet: still extract song & exact digits
+                        // into pending_result_snapshot_ so if user skips out early, ONLY clear_lamp uses fallback!
+                        cleartype_pending = true;
                     }
                 }
-                bool recent_exh = false, recent_hard = false;
+                GaugePanelType play_hint = GaugePanelType::Unknown;
+                int recent_pct = -1;
                 if (play_session_ && std::chrono::duration_cast<std::chrono::seconds>(now - play_session_->last_seen).count() < 45) {
-                    recent_exh = play_session_->ever_exh;
-                    recent_hard = play_session_->ever_hard;
+                    if (play_session_->ever_exh) play_hint = GaugePanelType::ExHard;
+                    else if (play_session_->ever_hard) play_hint = GaugePanelType::Hard;
+                    else play_hint = gauge_panel_from_string(play_session_->gauge_type);
+                    recent_pct = play_session_->last_pct;
                 }
-                std::string true_lamp = "A-CLEAR", disp_lamp = "A-CLEAR";
-                if (is_failed) {
-                    true_lamp = disp_lamp = "FAILED";
-                } else if (recent_exh) {
-                    true_lamp = "EXH-CLEAR";
-                    disp_lamp = has_ascr ? "A-CLEAR" : "EXH-CLEAR";
-                } else if (g.is_hard || recent_hard) {
-                    true_lamp = "H-CLEAR";
-                    disp_lamp = has_ascr ? "A-CLEAR" : "H-CLEAR";
-                } else if (g.in_red_zone) {
-                    true_lamp = "E-CLEAR";
-                    disp_lamp = has_ascr ? "A-CLEAR" : "E-CLEAR";
+                GaugePanelType result_panel = GaugePanelType::Unknown;
+                if (g.has_gauge) {
+                    if (g.is_hard) result_panel = GaugePanelType::Hard;
+                    else if (g.is_assist) result_panel = GaugePanelType::Assist60;
+                    else result_panel = GaugePanelType::EasyOrNormal80;
                 }
-                play_session_.reset();
-                idle_frames_after_play_ = 0;
-                saw_black_after_play_ = false;
-                saw_nonblack_after_play_ = false;
-
+                // Delegate exclusively to canonical single-source-of-truth lamp_rules.hpp!
+                std::string true_lamp = resolve_true_lamp(is_failed, result_panel, g.gauge_pct, play_hint, recent_pct);
+                std::string disp_lamp = (true_lamp == "FAILED") ? "FAILED" : (has_ascr ? "A-CLEAR" : true_lamp);
                 // Apple Vision OCR on bottom song banner (ja-JP + en-US in a single ~20ms Neural Engine call!)
                 Rect diff_r = to_rect(side == "1P" ? RESULT_DIFF_1P : RESULT_DIFF_2P, "2P", false);
                 std::string diff_col = classify_diff_color(bgra, stride_bytes, diff_r, true);
@@ -774,15 +998,29 @@ FrameOutcome IidxStreamTracker::process_frame(
                 if (!matched) {
                     ++result_retries_;
                     if (result_retries_ < 4) last_result_fp_.clear();
-                    return {"RESULT", "Song unmatched: " + ban_text, std::nullopt};
+                    return advisory({"RESULT", "Song unmatched: " + ban_text, std::nullopt, false, result_retries_ < 4},
+                                    "song_unmatched", recent_battle || opt.battle);
+                }
+                if (used_early && (!play_session_->matched_song ||
+                    play_session_->matched_song->song_key != matched->song_key ||
+                    play_session_->matched_song->difficulty != matched->difficulty)) {
+                    last_result_fp_.clear();
+                    return advisory({"RESULT","Early options do not match chart",std::nullopt,false,true},
+                                    "early_options_chart_mismatch", true);
                 }
                 result_retries_ = 0;
+                evidence.title = matched->title;
+                evidence.difficulty = matched->difficulty;
+                evidence.song_key = matched->song_key;
 
-                std::string push_key = matched->song_key + ":" + battle_type + ":" + std::to_string(ex) + ":" + true_lamp;
-                if (pushed_keys_.count(push_key)) {
-                    return {"RESULT", "Already pushed: " + matched->title, std::nullopt};
+                std::string push_key = matched->song_key + ":" + matched->difficulty + ":" + battle_type + ":" + std::to_string(ex) + ":" + true_lamp;
+                if (!cleartype_pending && pushed_keys_.count(push_key)) {
+                    pending_result_snapshot_.reset();
+                    play_session_.reset();
+                    return advisory({"RESULT", "Already pushed: " + matched->title, std::nullopt},
+                                    "digit_component_rejected", evidence.rejected_rows != 0);
                 }
-                pushed_keys_.insert(push_key);
+
 
                 ScoreRecord rec;
                 rec.song_key = matched->song_key;
@@ -794,117 +1032,217 @@ FrameOutcome IidxStreamTracker::process_frame(
                 rec.battle_type = battle_type;
                 rec.mirror_type = mirror_type;
                 rec.has_ascr = has_ascr;
-                rec.clear_lamp = disp_lamp;
+                rec.ascr_known = has_ascr || (!used_early && opt.complete && !cleartype_pending);
+                rec.clear_lamp = rec.ascr_known || is_failed ? disp_lamp : "";
                 rec.true_lamp = true_lamp;
-                rec.lamp_reason = "OBS C++ Apple Vision (" + side + " Gauge " + std::to_string(g.gauge_pct) + "%)";
+                std::string g_desc = g.has_gauge
+                    ? ((g.is_hard ? "HARD " : (g.is_assist ? "ASSIST " : "EASY ")) + std::to_string(g.gauge_pct) + "%")
+                    : ("PLAY-fallback " + std::to_string(recent_pct) + "%");
+#ifdef _WIN32
+                rec.lamp_reason = "OBS C++ Tesseract (" + side + " " + g_desc + ")";
+#else
+                rec.lamp_reason = "OBS C++ Apple Vision (" + side + " " + g_desc + ")";
+#endif
                 rec.score = ex;
                 rec.score_rate = matched->max_ex > 0 ? (100.0 * ex / matched->max_ex) : 0.0;
                 rec.dj_level = compute_dj_level(rec.score_rate);
                 rec.miss_count = miss;
                 rec.pgreat = pg; rec.great = gr; rec.good = gd; rec.bad = bd; rec.poor = pr;
                 rec.fast = fast; rec.slow = slow; rec.combo_break = cb;
-                return {"RESULT", "Matched " + rec.title + " (" + rec.difficulty + ") EX " + std::to_string(ex) + " " + true_lamp, rec};
+                if (cleartype_pending || rec.needs_review()) {
+                    if (!pending_result_snapshot_ || pending_result_snapshot_->battle_type=="DB?" ||
+                        rec.battle_type!="DB?") {
+                        pending_result_snapshot_ = rec;
+                        pending_lamp_read_ = !cleartype_pending;
+                    }
+                    last_result_fp_.clear();
+                    return advisory({"RESULT", "Waiting for CLEAR TYPE / options (" + rec.title + " EX " + std::to_string(ex) + ")", std::nullopt, false, true},
+                                    "lamp_or_options_unconfirmed", true);
+                }
+                pushed_keys_.insert(push_key);
+                pending_result_snapshot_.reset();
+                play_session_.reset();
+                auto out = advisory({"RESULT", "Matched " + rec.title + " (" + rec.difficulty + ") EX " + std::to_string(ex) + " " + true_lamp, rec},
+                                    "digit_component_rejected", evidence.rejected_rows != 0);
+                evidence.reason = "recognition_accepted";
+                evidence.raw.ex = ex; evidence.raw.pg = pg; evidence.raw.gr = gr;
+                evidence.raw.gd = gd; evidence.raw.bd = bd; evidence.raw.pr = pr;
+                out.accepted_result = evidence; // before network or any upload result
+                return out;
+            } else if (!digit_failure && (recent_battle || (ex >= 100 && (pg >= 0 || gr >= 0))) &&
+                       (ex >= 100 || (pg >= 0 && gr >= 0))) {
+                // Keep the first real RESULT with visible numeric material;
+                // an early all-blank animation frame is not useful evidence.
+                read_secondary();
+                evidence.reason = "ex_checksum_unconfirmed";
+                digit_failure = evidence;
             }
         }
-        return {"RESULT", "DP badge hit (" + std::to_string((int)(dp_score * 100)) + "%) awaiting digits" + dbg_digits, std::nullopt};
+        FrameOutcome out{"RESULT", "DP badge hit (" + std::to_string((int)(dp_score * 100)) + "%) awaiting digits" + dbg_digits, std::nullopt, false, true};
+        out.debug_result = std::move(digit_failure);
+        return out;
     }
 
-    // 2. Fast pixel-exact PLAY check (<1ms, 0 OCR)
-    Rect pg_r = to_rect(PLAY_GAUGE, "2P", false);
-    int red = 0, yel = 0, grn = 0, cyn = 0, act = 0;
-    for (int y = 0; y < pg_r.h; ++y) {
-        const uint8_t *row = bgra + (size_t)(pg_r.y + y) * stride_bytes + pg_r.x * 4;
+    // 2. The top-corner difficulty plate is PLAY evidence. The life gauge
+    // can be empty mid-song; its fill and OCR are metrics, never state gates.
+    const bool has_play_plate = play_allowed &&
+        ((preferred_side != "2P" && has_play_difficulty_plate(bgra, stride_bytes, "1P")) ||
+         (preferred_side != "1P" && has_play_difficulty_plate(bgra, stride_bytes, "2P")));
+    if (has_play_plate && !is_black_transition(bgra, stride_bytes)) {
+        Rect pg_r = to_rect(PLAY_GAUGE, "2P", false);
+        // Gauge cell colors: EASY/NORMAL = 20% red + 80% green/blue, ASSIST EASY = 40% red + 60% green
+        // (NO purple cells), HARD = all red, EXHARD = all yellow. Unlit cells keep a dim tint of
+        // their zone color, so a per-column red-vs-cool vote measures the red zone width
+        // regardless of current gauge % and fill direction.
+        int red = 0, yel = 0, grn = 0, cyn = 0, act = 0;
+        std::vector<int> col_red(pg_r.w, 0), col_cool(pg_r.w, 0);
+        for (int y = 0; y < pg_r.h; ++y) {
+            const uint8_t *row = bgra + (size_t)(pg_r.y + y) * stride_bytes + pg_r.x * 4;
+            bool inner = (y >= 4 && y < pg_r.h - 4);
+            for (int x = 0; x < pg_r.w; ++x) {
+                int H, S, V;
+                rgb_to_hsv(row[x * 4 + 2], row[x * 4 + 1], row[x * 4], H, S, V);
+                if (inner && S > 45 && V > 18) {
+                    if (H <= 12 || H >= 165) ++col_red[x];
+                    else if (H >= 36 && H <= 130) ++col_cool[x];
+                }
+                if (S < 65 || V < 65) continue;
+                ++act;
+                if (H <= 10 || H >= 170) ++red;
+                else if (H >= 15 && H <= 34) ++yel;
+                else if (H >= 38 && H <= 88) ++grn;
+                else if (H >= 89 && H <= 130) ++cyn;
+            }
+        }
+        int valid_cols = 0, red_cols = 0;
         for (int x = 0; x < pg_r.w; ++x) {
-            int H, S, V;
-            rgb_to_hsv(row[x * 4 + 2], row[x * 4 + 1], row[x * 4], H, S, V);
-            if (S < 65 || V < 65) continue;
-            ++act;
-            if (H <= 10 || H >= 170) ++red;
-            else if (H >= 15 && H <= 34) ++yel;
-            else if (H >= 38 && H <= 85) ++grn;
-            else if (H >= 86 && H <= 130) ++cyn;
+            if (col_red[x] + col_cool[x] < 4) continue;
+            ++valid_cols;
+            if (col_red[x] > col_cool[x]) ++red_cols;
         }
-    }
-    if ((double)act / std::max(1, pg_r.w * pg_r.h) >= 0.14) {
+        double red_zone = valid_cols > 0 ? (double)red_cols / valid_cols : 0.0;
         int pct = decode_7segment(bgra, stride_bytes, to_rect(PLAY_GAUGEPERCENT, "2P", false), SegMode::Default);
-        if (pct >= 0 && pct <= 100) {
-            std::string gtype = "normal";
-            if ((double)yel / act > 0.30) gtype = "exhard";
-            else if ((double)red / act > 0.55 && (double)grn / act < 0.10 && (double)cyn / act < 0.10) gtype = "hard";
-            else if ((double)grn / act > 0.25) gtype = ((double)red / std::max(1, red + grn) > 0.30) ? "assist" : "easy";
+        std::string gtype = "normal";
+        if (act && (double)yel / act > 0.30) gtype = "exhard";
+        else if (act && red_zone >= 0.80 && (double)grn / act < 0.10 && (double)cyn / act < 0.10) gtype = "hard";
+        else if (red_zone >= 0.31 && red_zone <= 0.60) gtype = "assist";   // 40% red / 60% green
+        else if (red_zone > 0.0 && red_zone < 0.31) gtype = (grn >= cyn) ? "easy" : "normal"; // 20% red / 80% green|blue
 
-            std::string pside = (preferred_side == "1P") ? "1P" : "2P";
-            if (!play_session_ || std::chrono::duration_cast<std::chrono::seconds>(now - play_session_->last_seen).count() > 25) {
-                play_session_ = PlaySession{};
-                play_session_->side = pside;
-                last_play_song_.reset();
-                result_retries_ = 0;
-            }
-            auto &ps = *play_session_;
-            ps.frames++;
+        const std::string setting = preferred_side == "1P" || preferred_side == "2P" ? preferred_side : "AUTO";
+        if (!play_session_ || play_session_->tail_closed || play_session_->side_setting != setting ||
+            now - play_session_->last_seen > std::chrono::seconds(25)) {
+            ++session_id_;
+            play_session_ = PlaySession{};
+            play_session_->side_setting = setting;
+            if (setting != "AUTO") play_session_->side = setting;
+            last_play_song_.reset();
+            pending_result_snapshot_.reset();
+            result_retries_ = option_retries_ = 0;
+        }
+        auto &ps = *play_session_;
+        ps.frames++;
+        // Keep the last trustworthy type through dark/low fill. Read
+        // the numeric gauge independently; a failed read is not 0%.
+        if (act * 100 >= 14 * pg_r.w * pg_r.h) {
             ps.gauge_type = gtype;
-            ps.last_pct = pct;
             if (gtype == "exhard") ps.ever_exh = true;
             if (gtype == "hard") ps.ever_hard = true;
-            ps.last_seen = now;
-            idle_frames_after_play_ = 0;
-            saw_black_after_play_ = false;
-            saw_nonblack_after_play_ = false;
-            last_result_fp_.clear();
+        }
+        // Guard against 1-frame fade-out digit clipping (e.g. 98% -> 9% right as PLAY fades out)
+        const bool pct_valid = pct >= 0 && pct <= 100;
+        if (pct_valid && !(ps.ever_reached_end && ps.last_pct >= 50 && pct < 20 && pct > 0)) {
+            ps.last_pct = pct;
+        }
+        ps.last_seen = now;
+        idle_frames_after_play_ = 0;
+        saw_black_after_play_ = false;
+        saw_nonblack_after_play_ = false;
+        last_result_fp_.clear();
 
-            // Per-frame GRAPH INFORMATION orange-bar vote (<0.2ms)
-            if (detect_graph_info_bar(bgra, stride_bytes, pside)) ps.graph_votes++;
-            else ps.no_graph_votes++;
-            if (ps.graph_votes + ps.no_graph_votes >= 2) {
-                ps.is_battle = (ps.no_graph_votes > ps.graph_votes) ? 1 : 0;
-            }
+        auto remember = [&](std::optional<MatchedChart> m) {
+            if (!m) return;
+            ps.matched_song = std::move(m);
+            last_play_song_ = ps.matched_song;
+            last_play_song_ts_ = now;
+        };
 
-            // Preload song title once after 2 stable PLAY frames via Apple Vision
-            if (ps.frames >= 2 && !ps.meta_checked) {
-                ps.meta_checked = true;
-                bool mir = (pside == "1P");
-                Rect hdr_r = to_rect(PLAY_HEADER, pside, false, mir);
-                Rect dif_r = to_rect(PLAY_DIFFICULTY, pside, false, mir);
-                std::string dcol = classify_diff_color(bgra, stride_bytes, dif_r, false);
-                auto hbuf = crop_bgra(bgra, stride_bytes, hdr_r, 2);
-                auto dbuf = crop_bgra(bgra, stride_bytes, dif_r, 2);
-                std::string text = ocr_join_lines(ocr_recognize_bgra(hbuf.data(), hdr_r.w * 2, hdr_r.h * 2, hdr_r.w * 8, true))
-                                 + "\n" + dcol + " "
-                                 + ocr_join_lines(ocr_recognize_bgra(dbuf.data(), dif_r.w * 2, dif_r.h * 2, dif_r.w * 8, false));
-                auto m = catalog_.match_banner(text, dcol);
-                if (m) {
-                    ps.matched_song = m;
-                    last_play_song_ = m;
-                    last_play_song_ts_ = now;
+        if (setting == "AUTO") {
+            // Require two consecutive, unique confirmations of the same
+            // song/chart. Two valid headers (even if equal) are ambiguous;
+            // blank/blurred reads never silently turn into "2P".
+            constexpr int max_probes = 6;
+            if (ps.side.empty() && ps.frames >= 2 && ps.side_probes < max_probes &&
+                now >= ps.next_side_probe) {
+                ++ps.side_probes;
+                ps.next_side_probe = now + std::chrono::seconds(1);
+                auto left = read_play_song(bgra, stride_bytes, "1P");
+                auto right = read_play_song(bgra, stride_bytes, "2P");
+                if (static_cast<bool>(left) != static_cast<bool>(right)) {
+                    const char *probe_side = left ? "1P" : "2P";
+                    auto &m = left ? left : right;
+                    if (ps.tentative_side == probe_side && ps.tentative_song == m->song_key &&
+                        ps.tentative_difficulty == m->difficulty) {
+                        ps.side = probe_side;
+                        remember(std::move(m));
+                    } else {
+                        ps.tentative_side = probe_side;
+                        ps.tentative_song = m->song_key;
+                        ps.tentative_difficulty = m->difficulty;
+                    }
+                } else {
+                    ps.tentative_side.clear();
+                    ps.tentative_song.clear();
+                    ps.tentative_difficulty.clear();
                 }
             }
+        } else if (ps.frames >= 2 && !ps.meta_checked) {
+            // Manual sides retain the existing one-time title OCR.
+            ps.meta_checked = true;
+            remember(read_play_song(bgra, stride_bytes, ps.side));
+        }
+        const auto &pside = ps.side;
+        if (!pside.empty()) {
+            if (detect_graph_info_bar(bgra, stride_bytes, pside)) ++ps.graph_votes;
+            else ++ps.no_graph_votes;
+            if (ps.graph_votes + ps.no_graph_votes >= 2)
+                ps.is_battle = ps.no_graph_votes > ps.graph_votes ? 1 : 0;
+        }
 
-            // Real-time 11x11 judge detail decoding
-            bool mir = (pside == "1P");
+        bool near_end = is_song_progress_near_end(bgra, stride_bytes);
+        if (near_end) ps.ever_reached_end = true;
+
+        // Real-time 11x11 judge detail decoding:
+        // Starts immediately once S->E cursor reaches E zone (and runs at 0.25s high speed)
+        // so the end-of-song fallback score is captured accurately without wasting mid-song work.
+        if (ps.ever_reached_end && !pside.empty()) {
             PlayDetails det;
-            det.pg = decode_play_detail(bgra, stride_bytes, to_rect(PLAY_PGREAT, pside, false, mir));
-            det.gr = decode_play_detail(bgra, stride_bytes, to_rect(PLAY_GREAT, pside, false, mir));
-            det.gd = decode_play_detail(bgra, stride_bytes, to_rect(PLAY_GOOD, pside, false, mir));
-            det.bd = decode_play_detail(bgra, stride_bytes, to_rect(PLAY_BAD, pside, false, mir));
-            det.pr = decode_play_detail(bgra, stride_bytes, to_rect(PLAY_POOR, pside, false, mir));
-            det.cb = decode_play_detail(bgra, stride_bytes, to_rect(PLAY_COMBOBREAK, pside, false, mir));
-            det.fast = decode_play_detail(bgra, stride_bytes, to_rect(PLAY_FAST, pside, false, mir));
-            det.slow = decode_play_detail(bgra, stride_bytes, to_rect(PLAY_SLOW, pside, false, mir));
+            det.pg = decode_play_detail(bgra, stride_bytes, play_detail_rect(PLAY_PGREAT, pside));
+            det.gr = decode_play_detail(bgra, stride_bytes, play_detail_rect(PLAY_GREAT, pside));
+            det.gd = decode_play_detail(bgra, stride_bytes, play_detail_rect(PLAY_GOOD, pside));
+            det.bd = decode_play_detail(bgra, stride_bytes, play_detail_rect(PLAY_BAD, pside));
+            det.pr = decode_play_detail(bgra, stride_bytes, play_detail_rect(PLAY_POOR, pside));
+            det.cb = decode_play_detail(bgra, stride_bytes, play_detail_rect(PLAY_COMBOBREAK, pside));
+            det.fast = decode_play_detail(bgra, stride_bytes, play_detail_rect(PLAY_FAST, pside));
+            det.slow = decode_play_detail(bgra, stride_bytes, play_detail_rect(PLAY_SLOW, pside));
             if (det.pg >= 0 && det.gr >= 0) {
                 det.ex = det.pg * 2 + det.gr;
                 if (det.ex >= ps.best_details.ex) ps.best_details = det;
             }
-
-            std::string tag = ps.is_battle == 1 ? "DB" : (ps.is_battle == 0 ? "DP" : "?");
-            std::string sum = "PLAY(" + tag + ") " + gtype + " " + std::to_string(pct) + "%";
-            if (ps.matched_song) sum += " | " + ps.matched_song->title;
-            if (ps.best_details.ex >= 0) sum += " | EX " + std::to_string(ps.best_details.ex);
-            return {"PLAY", sum, std::nullopt};
         }
+
+        std::string tag = ps.is_battle == 1 ? "DB" : (ps.is_battle == 0 ? "DP" : "?");
+        std::string sum = "PLAY(" + tag + ") " + ps.gauge_type + " " +
+                          (pct_valid ? std::to_string(pct) + "%" : "?%");
+        if (setting == "AUTO") sum += pside.empty() ? " [AUTO: unresolved]" : " [AUTO: " + pside + "]";
+        if (ps.ever_reached_end) sum += " [END]";
+        if (ps.matched_song) sum += " | " + ps.matched_song->title;
+        if (ps.best_details.ex >= 0) sum += " | EX " + std::to_string(ps.best_details.ex);
+        return {"PLAY", sum, std::nullopt, ps.ever_reached_end, false};
     }
 
-    // 3. IDLE + time-based (10s) PLAY->IDLE fast-skip fallback with black-transition check
+    // 3. IDLE + post-PLAY fast-skip fallback (5s when S->E reached end, 10s otherwise)
     last_result_fp_.clear();
+    option_retries_=0;
     if (play_session_ && std::chrono::duration_cast<std::chrono::seconds>(now - play_session_->last_seen).count() < 25) {
         if (idle_frames_after_play_ == 0) idle_start_ts_ = now;
         ++idle_frames_after_play_;
@@ -915,16 +1253,20 @@ FrameOutcome IidxStreamTracker::process_frame(
             saw_nonblack_after_play_ = true;
         }
         double idle_sec = std::chrono::duration<double>(now - idle_start_ts_).count();
-        if (!is_black && idle_sec >= 10.0) {
+        double fb_wait = play_session_->ever_reached_end ? 5.0 : 10.0;
+        if (!is_black && idle_sec >= fb_wait) {
             auto fb = build_play_idle_fallback();
+            pending_result_snapshot_.reset();
             play_session_.reset();
             idle_frames_after_play_ = 0;
             saw_black_after_play_ = false;
             saw_nonblack_after_play_ = false;
-            if (fb) return {"RESULT", "PLAY->IDLE fallback: " + fb->title, fb};
+            if (fb) return {"RESULT", "PLAY->IDLE fallback: " + fb->title, fb, false, false};
+            return {"IDLE", "IDLE", std::nullopt, false, false};
         }
+        return {"IDLE", "WAIT_RESULT", std::nullopt, false, true};
     }
-    return {"IDLE", "IDLE", std::nullopt};
+    return {"IDLE", "IDLE", std::nullopt, false, false};
 }
 
 } // namespace iidx

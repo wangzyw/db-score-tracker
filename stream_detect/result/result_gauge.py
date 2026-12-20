@@ -43,32 +43,89 @@ def result_gauge(
     """
     crop = crop_region(img, RESULT_GAUGE, side=side, reference_side="2P")
     if crop is None or crop.size == 0:
-        return {"is_hard": False, "in_red_zone": False, "gauge_pct": 0}
-
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-
-    # Mask for red (Hard gauge background or red zone >= 80%)
-    red_mask = (S > 50) & (V > 50) & ((H <= 12) | (H >= 168))
-    green_mask = (S > 50) & (V > 50) & (H >= 36) & (H <= 85)
+        return {"has_gauge": False, "is_hard": False, "is_assist": False, "in_red_zone": False, "gauge_pct": -1}
 
     h, w = crop.shape[:2]
-    # Check bottom half of the graph for base gauge color
-    bottom_half = red_mask[int(h * 0.5):, :]
-    red_ratio_bottom = float(np.sum(bottom_half)) / max(1, bottom_half.size)
+    b_ch = crop[:, :, 0].astype(np.int32)
+    g_ch = crop[:, :, 1].astype(np.int32)
+    r_ch = crop[:, :, 2].astype(np.int32)
 
-    is_hard = red_ratio_bottom > 0.40
+    bot_slice = slice(h // 2, max(h // 2 + 1, h - 4))
+    mid_slice = slice(int(w * 0.15), int(w * 0.85))
+    b_bot, g_bot, r_bot = b_ch[bot_slice, mid_slice], g_ch[bot_slice, mid_slice], r_ch[bot_slice, mid_slice]
+    tot = max(1, b_bot.size)
 
-    # Ending life analysis (rightmost 8% of the graph)
-    right_edge_red = red_mask[:, int(w * 0.92):]
-    right_edge_green = green_mask[:, int(w * 0.92):]
+    red_cnt = int(np.sum((r_bot > 22) & (r_bot - g_bot >= 10) & (r_bot - b_bot >= 10)))
+    grn_cnt = int(np.sum((g_bot > 18) & (g_bot - r_bot >= 6)))
+    blu_cnt = int(np.sum((b_bot > 28) & (b_bot - r_bot >= 10)))
 
-    in_red_zone = np.sum(right_edge_red) > 30
+    is_hard = (red_cnt / tot) > 0.35
+    is_normal_blue = (blu_cnt / tot) > 0.25 and blu_cnt > grn_cnt
+    has_gauge = is_hard or ((grn_cnt + blu_cnt) / tot > 0.25)
+    if not has_gauge:
+        return {"has_gauge": False, "is_hard": False, "is_assist": False, "in_red_zone": False, "gauge_pct": -1}
+    if is_hard:
+        return {"has_gauge": True, "is_hard": True, "is_assist": False, "in_red_zone": False, "gauge_pct": 100}
+
+    xlo, xhi = int(w * 0.22), int(w * 0.82)
+    r_med = np.median(r_ch[:, xlo:xhi], axis=1)
+    g_med = np.median(g_ch[:, xlo:xhi], axis=1)
+    b_med = np.median(b_ch[:, xlo:xhi], axis=1)
+
+    y_red_top = 4
+    for y in range(0, int(h * 0.25)):
+        if r_med[y] - max(g_med[y], b_med[y]) >= 14:
+            y_red_top = y
+            break
+
+    lower_med = b_med if is_normal_blue else g_med
+    border_y = int(h * 0.24)
+    for y in range(y_red_top + 8, int(h * 0.70)):
+        if lower_med[y] > r_med[y] + 5:
+            border_y = y
+            break
+
+    border_ratio = float(border_y - y_red_top) / max(1, h - 6 - y_red_top)
+    is_assist = border_ratio >= 0.32
+    border_pct = 60 if is_assist else 80
+
+    mid_red_bg = float(r_med[min(border_y - 4, y_red_top + 8)])
+    mid_grn_bg = float(g_med[min(h - 10, border_y + 14)])
+    line_band = max(2, int(h * 0.012))
+
+    pts = []
+    for x in range(w - 4, int(w * 0.85) - 1, -1):
+        best_y = -1
+        best_v = 55.0
+        for y in range(y_red_top + 2, h - 6):
+            near_b = abs(y - border_y) <= line_band
+            bv, gv_raw, rv = int(b_ch[y, x]), int(g_ch[y, x]), int(r_ch[y, x])
+            gv = gv_raw - max(rv, bv) + (gv_raw - mid_grn_bg)
+            rvv = rv - max(gv_raw, bv) + (rv - mid_red_bg)
+            if not near_b and gv_raw >= 95 and gv_raw - mid_grn_bg >= 28 and gv_raw >= rv and gv >= best_v:
+                best_y, best_v = y, gv
+            if rv >= 135 and rv - mid_red_bg >= 30 and (not near_b or rv - max(gv_raw, bv) >= 45) and rvv >= best_v:
+                best_y, best_v = y, rvv
+        if best_y >= 0:
+            pts.append(best_y)
+        if len(pts) >= 6:
+            break
+
+    pct = 65 if is_assist else 84
+    if pts:
+        end_y = int(np.median(pts))
+        if end_y <= border_y:
+            pct = int(round(border_pct + (100.0 - border_pct) * (border_y - end_y) / max(1, border_y - y_red_top)))
+        else:
+            pct = min(border_pct - 1, int(round(border_pct * float(h - 6 - end_y) / max(1, h - 6 - border_y))))
+        pct = max(0, min(100, pct))
 
     return {
-        "is_hard": is_hard,
-        "in_red_zone": in_red_zone,
-        "gauge_pct": 80 if in_red_zone else (100 if np.sum(right_edge_green) > 50 else 0),
+        "has_gauge": True,
+        "is_hard": False,
+        "is_assist": is_assist,
+        "in_red_zone": (not is_assist) or (pct >= 79),
+        "gauge_pct": pct,
     }
 
 

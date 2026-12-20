@@ -3,19 +3,24 @@
 #include <obs-module.h>
 #include <util/platform.h>
 #include "ocr_windows.hpp"
+#include "pending_score_windows.hpp"
 OBS_DECLARE_MODULE()
 #define IIDX_EXPORT __declspec(dllexport)
 #define IIDX_OCR "Tesseract"
+#define IIDX_PENDING "%LOCALAPPDATA%/iidx-dog-tracker/pending/"
 #else
 #include "obs_abi.h"
+#include "pending_score.hpp"
 #define IIDX_EXPORT OBS_EXPORT
 #define IIDX_OCR "Apple Vision"
+#define IIDX_PENDING "~/Library/Application Support/iidx-dog-tracker/pending/"
 #endif
 #include "http_client.hpp"
 #include "iidx_vision.hpp"
 #include "select_overlay.hpp"
 #include "select_probe.hpp"
 #include "song_catalog.hpp"
+#include "tail_capture.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -63,8 +68,11 @@ struct TrackerContext {
     std::condition_variable frame_cv;
     std::vector<uint8_t> pending_bgra;
     bool has_pending_frame = false;
+    iidx::TailCapture tail;
     iidx::SelectProbe select_probe; // guarded by frame_mtx
     // One extra slot only if the last ordinary PLAY frame is still waiting.
+    std::vector<uint8_t> pinned_result;
+    bool has_pinned_result = false;
     std::chrono::steady_clock::time_point last_capture_ts{};
 
     std::atomic<bool> stop_worker{false};
@@ -82,19 +90,25 @@ void raw_video_callback(void *param, struct video_data *frame) {
     auto now = std::chrono::steady_clock::now();
     std::unique_lock<std::mutex> flk(ctx->frame_mtx, std::try_to_lock);
     if (!flk.owns_lock() || frame->linesize[0]<1920*4) return;
+    // Observe the transition before the ordinary capture throttle / single-slot
+    // queue. A delivered batch pins its exact full frame until the worker wakes.
+    auto action=ctx->tail.observe(frame->data[0],frame->linesize[0],now);
+    if (action==iidx::TailCapture::Hold) return;
+    if (action==iidx::TailCapture::Ordinary && ctx->has_pending_frame) return;
+
     double elapsed = std::chrono::duration<double>(now - ctx->last_capture_ts).count();
-    if (elapsed < interval &&
+    if (action==iidx::TailCapture::Ordinary && elapsed < interval &&
         !ctx->select_probe.matches_early(
             now, ctx->select_probe_allowed.load(std::memory_order_relaxed),
             ctx->overlay_enabled_atomic.load(std::memory_order_relaxed), [&] {
                 return iidx::SelectOverlayEngine::is_music_select(frame->data[0], frame->linesize[0]);
             })) return;
-    if (ctx->has_pending_frame) return;
     ctx->select_probe.observed(now);
     ctx->last_capture_ts = now;
 
     constexpr int W = 1920, H = 1080, ROW_BYTES = W * 4;
-    auto &slot = ctx->pending_bgra;
+    auto &slot = ctx->has_pending_frame ? ctx->pinned_result : ctx->pending_bgra;
+    if (ctx->has_pending_frame) ctx->has_pinned_result = true;
     if (slot.size() != (size_t)ROW_BYTES * H) slot.resize((size_t)ROW_BYTES * H);
     uint32_t ls = frame->linesize[0];
     const uint8_t *src = frame->data[0];
@@ -125,6 +139,9 @@ void worker_loop(TrackerContext *ctx) {
     }
 #endif
     iidx::SongCatalog catalog;
+    iidx::PendingStore pending;
+    iidx::TailBatch batch;
+    batch.samples.resize(iidx::TailBatch::capacity);
     iidx::TierScoreStore tier_store;
     bool catalog_loaded = false;
     bool tiers_loaded = false;
@@ -135,6 +152,7 @@ void worker_loop(TrackerContext *ctx) {
     std::string last_logged_state;
     std::string last_cadence_tag = "IDLE";
     bool has_seen_play = false;
+    bool was_waiting_result = false;
     bool overlay_disabled = false;
     uint64_t seen_overlay_epoch = 0;
     auto last_play_ts = std::chrono::steady_clock::now();
@@ -166,6 +184,8 @@ void worker_loop(TrackerContext *ctx) {
             else ctx->frame_cv.wait_until(lk, deadline, ready);
             if (ctx->stop_worker.load()) break;
             if (!ctx->enabled_atomic.load()) {
+                ctx->tail.reset();
+                ctx->has_pinned_result = false;
                 if (overlay_disabled && !ctx->has_pending_frame) continue;
                 overlay_disabled = true;
                 ctx->has_pending_frame = false;
@@ -182,8 +202,14 @@ void worker_loop(TrackerContext *ctx) {
                     push_overlay_frame(&select_overlay->overlay_bgra());
                 continue;
             }
+            batch.session=0;
+            if (!ctx->has_pinned_result && ctx->tail.ready()) ctx->tail.take(batch);
             work_buf.swap(ctx->pending_bgra);
-            ctx->has_pending_frame = false;
+            ctx->has_pending_frame = ctx->has_pinned_result;
+            if (ctx->has_pinned_result) {
+                ctx->pending_bgra.swap(ctx->pinned_result);
+                ctx->has_pinned_result = false;
+            }
         }
 
         std::string server_url, api_token, side, overlay_mode;
@@ -256,20 +282,33 @@ void worker_loop(TrackerContext *ctx) {
 
         if (!tracker || work_buf.size() < (size_t)1920 * 1080 * 4) continue;
 
-        // A confirmed music-select frame cannot be mistaken for PLAY.
+        // Fast-path Music Select check BEFORE PLAY detection so background petals never false-trigger PLAY,
+        // EXCEPT while waiting for post-PLAY fallback (so fast-skipping straight to Select still flushes fallback!)
+        if (batch.session) tracker->accept_tail(batch,side);
         bool is_select_frame = (select_overlay && iidx::SelectOverlayEngine::is_music_select(work_buf.data(), 1920 * 4));
+        if (is_select_frame) tracker->note_music_select_boundary();
         iidx::FrameOutcome out;
-        if (is_select_frame) {
+        if (is_select_frame && !was_waiting_result) {
             out.state = "IDLE";
             out.status_summary = "SELECT";
         } else {
-            out = tracker->process_frame(work_buf.data(), 1920, 1080, 1920 * 4, side);
+            out = tracker->process_frame(work_buf.data(), 1920, 1080, 1920 * 4, side, !is_select_frame);
         }
+        was_waiting_result = (out.state == "PLAY" || out.waiting_result);
+        {
+            std::lock_guard<std::mutex> guard(ctx->frame_mtx);
+            if (!ctx->tail.ready()) {
+                if (out.state=="PLAY") ctx->tail.arm(tracker->session_id(),out.song_near_end,
+                                                       std::chrono::steady_clock::now());
+                else if (!tracker->session_id() || out.state=="RESULT") ctx->tail.reset();
+            }
+        }
+
         // Music Select Overlay (only active outside PLAY / RESULT, hides immediately on scroll)
         bool in_select_overlay = false;
         bool acquiring_select = false;
         if (select_overlay) {
-            if (out.state == "IDLE" && overlay_mode != "OFF") {
+            if (out.state == "IDLE" && !out.waiting_result && overlay_mode != "OFF") {
                 auto sr = select_overlay->process_frame(work_buf.data(), 1920 * 4, overlay_mode);
                 in_select_overlay = sr.in_select;
                 acquiring_select = sr.acquiring;
@@ -298,8 +337,16 @@ void worker_loop(TrackerContext *ctx) {
         if (out.state == "PLAY") {
             has_seen_play = true;
             last_play_ts = now_ts;
+            if (out.song_near_end) {
+                next_iv = fast_iv;
+                cadence_tag = "FAST_END";
+            } else {
+                next_iv = 1.5;
+                cadence_tag = "PLAY";
+            }
+        } else if (out.waiting_result) {
             next_iv = fast_iv;
-            cadence_tag = "PLAY";
+            cadence_tag = "WAIT_RESULT";
         } else if (in_select_overlay) {
             // At most eight stationary acquisition ticks at 10Hz.
             // Single pending full frame as before; locked/moving pages,
@@ -320,7 +367,7 @@ void worker_loop(TrackerContext *ctx) {
         }
         // Short SELECT reacquisition must not advance PLAY, tail/RESULT, or
         // ordinary blank-screen steps of the scoring state machine.
-        ctx->select_probe_allowed.store(out.state == "IDLE",
+        ctx->select_probe_allowed.store(out.state == "IDLE" && !out.waiting_result,
                                         std::memory_order_relaxed);
         ctx->active_interval_sec.store(next_iv, std::memory_order_relaxed);
         if (cadence_tag != last_cadence_tag) {
@@ -337,11 +384,19 @@ void worker_loop(TrackerContext *ctx) {
 
         if (out.new_score) {
             const auto &rec = *out.new_score;
+            if (rec.needs_review()) {
+                bool saved=pending.save(user_id,rec);
+                blog(saved ? LOG_INFO : LOG_ERROR,
+                     "[IIDXDOG] %s %s EX %d: %s %s (no upload)",
+                     rec.battle_type.c_str(),rec.title.c_str(),rec.score,saved ? "saved for review in" : "could not save in", IIDX_PENDING);
+                continue;
+            }
             tier_store.update_live_score(rec.song_key, rec.difficulty, rec.battle_type, rec.true_lamp);
             std::string endpoint = server_url + "/api/scores";
             std::string json_body = rec.to_json(user_id);
             auto resp = iidx::http_post_json(endpoint, json_body, api_token, 10);
             if (resp.status_code >= 200 && resp.status_code < 300) {
+                pending.resolved(user_id,rec);
                 blog(LOG_INFO, "[IIDXDOG] Pushed score: %s (%s) %s EX %d %s [HTTP %d]",
                      rec.title.c_str(), rec.difficulty.c_str(), rec.battle_type.c_str(),
                      rec.score, rec.true_lamp.c_str(), resp.status_code);

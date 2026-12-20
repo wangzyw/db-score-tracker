@@ -245,6 +245,68 @@ std::optional<MatchedChart> SongCatalog::match_banner(
     return best_match;
 }
 
+std::optional<MatchedChart> SongCatalog::match_play_header(
+    const std::string &header_text, const std::string &badge_text) const {
+    const auto start = badge_text.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) return std::nullopt;
+    const auto diff = to_upper_ascii(badge_text.substr(start, badge_text.find_last_not_of(" \t\r\n") - start + 1));
+    const char *ck = diff == "ANOTHER" ? "A" : diff == "HYPER" ? "H" :
+                     diff == "NORMAL" ? "N" : diff == "LEGGENDARIA" ? "L" :
+                     diff == "BEGINNER" ? "B" : nullptr;
+    if (!ck) return std::nullopt;
+
+    std::istringstream header(header_text);
+    std::string line;
+    if (!std::getline(header, line)) return std::nullopt;
+    const auto query = normalize_utf8(line);
+    const auto query_chars = utf8_to_codepoints(query).size();
+    if (query.empty()) return std::nullopt;
+    std::vector<std::string> artist_lines;
+    while (std::getline(header, line)) {
+        auto norm = normalize_utf8(line);
+        if (!norm.empty() && norm != query) artist_lines.push_back(std::move(norm));
+    }
+
+    float best = 0.0f, runner_up = 0.0f;
+    const SongEntry *winner = nullptr;
+    // Rank every title before looking up the chart. Do not silently prefer a
+    // lookalike because the real title doesn't have this type.
+    for (const auto &song : songs_) {
+        const auto title = normalize_utf8(song.title);
+        if (title.empty()) continue;
+        const bool exact = title == query;
+        const float title_sim = levenshtein_sim(query, title);
+        if (!exact && (query_chars < 6 || title_sim < 0.59f)) continue;
+        float artist_sim = 0.0f;
+        const auto artist = normalize_utf8(song.artist);
+        if (utf8_to_codepoints(artist).size() >= 5)
+            for (const auto &a : artist_lines)
+                if (utf8_to_codepoints(a).size() >= 5)
+                    artist_sim = std::max(artist_sim, levenshtein_sim(artist, a));
+        // A noisy title alone cannot qualify. Independent, near-exact artist
+        // corroboration is required for substantial title edits, and never
+        // outranks an exact title. Artist can disambiguate duplicate titles.
+        if (!exact && title_sim < 0.86f && artist_sim < 0.84f) continue;
+        const float score = (exact ? 2.0f : title_sim) + (artist_sim >= 0.84f ? artist_sim * 0.12f : 0.0f);
+        if (score > best) {
+            runner_up = best;
+            best = score;
+            winner = &song;
+        } else {
+            runner_up = std::max(runner_up, score);
+        }
+    }
+    if (!winner || best - runner_up < 0.08f) return std::nullopt;
+    const auto it = winner->sp_charts.find(ck);
+    // PLAY metadata is used only after Battle confirmation for fallback; a DP
+    // chart cannot supply the doubled SP note count for that fallback.
+    if (it == winner->sp_charts.end() || it->second.dp_fallback) return std::nullopt;
+    const auto &chart = it->second;
+    const int notes = chart.notes * 2;
+    return MatchedChart{winner->key, winner->title, winner->artist, diff, chart.level,
+                        notes, notes * 2, std::min(0.99f, best)};
+}
+
 std::optional<MatchedChart> SongCatalog::match_title_only(
     const std::string &title_text,
     const std::string &difficulty, int printed_level) const {

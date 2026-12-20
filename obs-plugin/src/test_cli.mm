@@ -3,6 +3,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 
 #include "iidx_vision.hpp"
+#include "lamp_rules.hpp"
 #include "select_overlay.hpp"
 #include "song_catalog.hpp"
 
@@ -81,6 +82,30 @@ static std::string read_file_bytes(const std::string &path) {
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 3 && std::string(argv[1]) == "--test-lamp-rules") {
+        std::string kind = argv[2];
+        if (kind == "result" && argc >= 9) {
+            bool is_failed = std::string(argv[3]) == "1";
+            auto r_panel = iidx::gauge_panel_from_string(argv[4]);
+            int assist_pct = std::stoi(argv[5]);
+            auto p_hint = iidx::gauge_panel_from_string(argv[6]);
+            int p_pct = std::stoi(argv[7]);
+            std::string disp = argv[8] == std::string("-") ? "" : argv[8];
+            std::cout << iidx::resolve_true_lamp(is_failed, r_panel, assist_pct, p_hint, p_pct, disp) << "\n";
+            return 0;
+        }
+        if (kind == "fallback" && argc >= 7) {
+            auto p_gauge = iidx::gauge_panel_from_string(argv[3]);
+            int p_pct = std::stoi(argv[4]);
+            bool reached_end = std::string(argv[5]) == "1";
+            bool saw_black = std::string(argv[6]) == "1";
+            std::cout << iidx::resolve_fallback_lamp(p_gauge, p_pct, reached_end, saw_black) << "\n";
+            return 0;
+        }
+        std::cerr << "Invalid --test-lamp-rules arguments\n";
+        return 1;
+    }
+
     if (argc >= 7 && std::string(argv[1]) == "--select-test") {
         // --select-test <catalog.json> <DBR|DBM> <dbr.json> <dbm.json> <select.jpg> [out.png]
         iidx::SongCatalog catalog;

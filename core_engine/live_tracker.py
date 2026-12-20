@@ -6,6 +6,15 @@ import threading
 import numpy as np
 from typing import Dict, Any, Optional, Callable
 from core_engine.iidx_parser import IIDXParser, ParseResult
+from core_engine.lamp_rules import (
+    PANEL_ASSIST_60,
+    PANEL_EASY_OR_NORMAL_80,
+    PANEL_HARD,
+    PANEL_UNKNOWN,
+    normalize_gauge_panel,
+    resolve_fallback_lamp,
+    resolve_true_lamp,
+)
 from stream_detect import (
     detect_screen_type,
     SCREEN_DECIDE,
@@ -136,7 +145,7 @@ class LiveStreamTracker:
         self.db_path = db_path
         self.persist_local = persist_local
         self.parser = IIDXParser(db_path)
-        
+
         # 当前状态
         self.state = LiveState.IDLE
         self.current_song: Optional[Dict[str, Any]] = None
@@ -164,7 +173,7 @@ class LiveStreamTracker:
         self._other_start_ts = 0.0
         self._saw_black_after_play = False
         self._saw_nonblack_after_play = False
-        
+
         # 监听回调与事件历史
         self.listeners = []
         self._cond = threading.Condition()
@@ -204,11 +213,11 @@ class LiveStreamTracker:
                 for ev in self.event_history:
                     if ev["id"] > since_id and ev["event"] in ["song_enter", "song_result"]:
                         return ev
-                
+
                 remaining = timeout - (time.time() - start)
                 if remaining <= 0:
                     return {"id": since_id, "event": "timeout"}
-                
+
                 self._cond.wait(timeout=min(remaining, 2.0))
 
     def get_tier_info(self, song_key: str, difficulty: str) -> Dict[str, Any]:
@@ -219,7 +228,7 @@ class LiveStreamTracker:
         try:
             conn = sqlite3.connect(self.db_path)
             cur = conn.cursor()
-            
+
             # 1. DBR 难度表
             cur.execute("""
                 SELECT d.tier, d.chapter
@@ -258,9 +267,12 @@ class LiveStreamTracker:
         try:
             conn = sqlite3.connect(self.db_path)
             cur = conn.cursor()
-            cur.execute("""
+            # Standalone trackers can still point at a pre-upgrade SQLite file.
+            has_view=cur.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='scores_normal_view'").fetchone()
+            score_source="scores_normal_view" if has_view else "scores"
+            cur.execute(f"""
                 SELECT score, true_lamp, displayed_lamp, played_at
-                FROM scores
+                FROM {score_source}
                 WHERE user_id = ? AND song_key = ? AND difficulty = ?
                 ORDER BY score DESC LIMIT 1
             """, (user_id, song_key, difficulty))
@@ -290,8 +302,8 @@ class LiveStreamTracker:
             cur = conn.cursor()
             target_style = "SP" if is_battle else style
             cur.execute("""
-                SELECT level, notes, max_ex 
-                FROM charts 
+                SELECT level, notes, max_ex
+                FROM charts
                 WHERE song_key = ? AND (difficulty = ? OR difficulty LIKE ?)
                 ORDER BY CASE WHEN style = ? THEN 0 ELSE 1 END, id ASC LIMIT 1
             """, (song_key, difficulty, f"{difficulty}%", target_style))
@@ -366,9 +378,12 @@ class LiveStreamTracker:
                     diff = cs.get("difficulty", "ANOTHER")
                     chart_info = self.get_chart_info(sk, diff, style="DP", is_battle=is_battle_mode)
                     tot_notes = chart_info.get("notes") or cs.get("notes")
-                    play_ct = cs.get("play_clear_type") or "FAILED"
-                    if not self._saw_black_after_play and play_ct in ("H-CLEAR", "EXH-CLEAR"):
-                        play_ct = "FAILED"
+                    play_ct = resolve_fallback_lamp(
+                        play_gauge=cs.get("gauge_type"),
+                        play_end_pct=cs.get("gauge_pct", -1),
+                        reached_song_end=True,
+                        saw_direct_black_fade=self._saw_black_after_play,
+                    )
                     bd, pr = cs.get("bad"), cs.get("poor")
                     mc = ((bd or 0) + (pr or 0)) if (bd is not None or pr is not None) else None
                     dj_lvl = calculate_djlevel(ex, tot_notes) or "B"
@@ -691,38 +706,28 @@ class LiveStreamTracker:
                 displayed_lamp = sd_detail.get("clear_type") or "FAILED"
                 play_ct = self.current_song.get("play_clear_type") if self.current_song else None
 
-                # True Lamp 判定优先级：
-                # 1. F-COMBO 与显式 FAILED 直接采纳
-                # 2. 优先依据 PLAY 结束时的血条颜色与最终血量百分比 (play_clear_type)
-                # 3. 若未捕获 PLAY 结尾且机台因 A-SCR 显示 A-CLEAR，则根据 Result 血量图还原 E-CLEAR / H-CLEAR / A-CLEAR
-                if displayed_lamp == "F-COMBO":
-                    true_lamp = "F-COMBO"
-                elif displayed_lamp == "FAILED":
-                    true_lamp = "FAILED"
-                elif play_ct and play_ct != "FAILED":
-                    true_lamp = play_ct
-                elif displayed_lamp == "A-CLEAR":
-                    # Result 明确过关（非 FAILED），说明最后几颗音符极限拉上了过关线；
-                    # 若 PLAY 记录的血条是 easy gauge，过关即 100% 为 E-CLEAR
-                    gt_play = (self.current_song.get("gauge_type") or "").lower() if self.current_song else ""
-                    if "exhard" in gt_play:
-                        true_lamp = "EXH-CLEAR"
-                    elif "hard" in gt_play:
-                        true_lamp = "H-CLEAR"
-                    elif "easy" in gt_play:
-                        true_lamp = "E-CLEAR"
-                    elif "normal" in gt_play:
-                        true_lamp = "CLEAR"
+                # Delegate exclusively to canonical single-source-of-truth core_engine/lamp_rules.py!
+                rg = result_gauge(img, side="2P") if displayed_lamp == "A-CLEAR" else {}
+                r_panel = PANEL_UNKNOWN
+                if rg.get("has_gauge"):
+                    if rg.get("is_hard"):
+                        r_panel = PANEL_HARD
+                    elif rg.get("is_assist"):
+                        r_panel = PANEL_ASSIST_60
                     else:
-                        rg = result_gauge(img, side="2P")
-                        if rg.get("is_hard"):
-                            true_lamp = "H-CLEAR"
-                        elif rg.get("in_red_zone"):
-                            true_lamp = "E-CLEAR"
-                        else:
-                            true_lamp = "A-CLEAR"
-                else:
-                    true_lamp = displayed_lamp
+                        r_panel = PANEL_EASY_OR_NORMAL_80
+
+                gt_play = normalize_gauge_panel(self.current_song.get("gauge_type")) if self.current_song else PANEL_UNKNOWN
+                end_pct_play = self.current_song.get("gauge_pct", -1) if self.current_song else -1
+
+                true_lamp = resolve_true_lamp(
+                    is_failed=(displayed_lamp == "FAILED"),
+                    displayed_lamp=displayed_lamp,
+                    result_panel=r_panel,
+                    assist_gauge_pct=rg.get("gauge_pct", -1),
+                    play_hint=gt_play,
+                    play_end_pct=end_pct_play,
+                )
 
                 tiers = self.get_tier_info(song_key, difficulty)
 
@@ -809,9 +814,9 @@ class LiveStreamTracker:
     ) -> Optional[Dict[str, Any]]:
         """从曲名（含 HUD 滚动长曲名局部窗口）与作曲家精准/前缀/模糊关联数据库曲目信息."""
         STOPWORDS = {
-            'YOU', 'FOR', 'NOW', 'ALL', 'THE', 'END', 'OUT', 'OFF', 'AND', 'NOT', 
-            'ARE', 'CAN', 'WIN', 'LOS', 'TOP', 'MAX', 'MIN', 'NEW', 'OLD', 'ONE', 
-            'TWO', 'RED', 'GET', 'SET', 'RUN', 'UP', 'ON', 'IN', 'TO', 'OF', 'IT', 
+            'YOU', 'FOR', 'NOW', 'ALL', 'THE', 'END', 'OUT', 'OFF', 'AND', 'NOT',
+            'ARE', 'CAN', 'WIN', 'LOS', 'TOP', 'MAX', 'MIN', 'NEW', 'OLD', 'ONE',
+            'TWO', 'RED', 'GET', 'SET', 'RUN', 'UP', 'ON', 'IN', 'TO', 'OF', 'IT',
             'BY', 'IS', 'LEN', 'UEN', 'UAN', 'CREDIT', 'ENTRY', 'SELECT', 'MUSIC',
             'STAGE', 'TIME', 'LIMIT', 'BPM', 'DJ', 'LEVEL', 'JUDGE', 'FAST', 'SLOW'
         }
@@ -941,7 +946,7 @@ class LiveStreamTracker:
     def _extract_splash_info(self, obs: list, full_txt: str) -> Dict[str, Any]:
         """从 Screen 1 启动大屏提取曲名与难度."""
         res = {"difficulty": "ANOTHER", "level": 10}
-        
+
         # 1. 提取难度徽章
         for d in ["LEGGENDARIA", "ANOTHER", "HYPER", "NORMAL"]:
             if d in full_txt:
@@ -949,9 +954,9 @@ class LiveStreamTracker:
                 break
 
         STOPWORDS = {
-            'YOU', 'FOR', 'NOW', 'ALL', 'THE', 'END', 'OUT', 'OFF', 'AND', 'NOT', 
-            'ARE', 'CAN', 'WIN', 'LOS', 'TOP', 'MAX', 'MIN', 'NEW', 'OLD', 'ONE', 
-            'TWO', 'RED', 'GET', 'SET', 'RUN', 'UP', 'ON', 'IN', 'TO', 'OF', 'IT', 
+            'YOU', 'FOR', 'NOW', 'ALL', 'THE', 'END', 'OUT', 'OFF', 'AND', 'NOT',
+            'ARE', 'CAN', 'WIN', 'LOS', 'TOP', 'MAX', 'MIN', 'NEW', 'OLD', 'ONE',
+            'TWO', 'RED', 'GET', 'SET', 'RUN', 'UP', 'ON', 'IN', 'TO', 'OF', 'IT',
             'BY', 'IS', 'LEN', 'UEN', 'UAN', 'CREDIT', 'ENTRY', 'SELECT', 'MUSIC',
             'STAGE', 'TIME', 'LIMIT', 'BPM', 'DJ', 'LEVEL', 'JUDGE', 'FAST', 'SLOW',
             'THANK', 'INSERT', 'COIN', 'COINS', 'TOTAL', 'RESULT', 'FAILED', 'CLEAR'
@@ -962,13 +967,13 @@ class LiveStreamTracker:
             clean_up = clean.upper()
             if len(clean) < 4 or clean_up in STOPWORDS:
                 return None
-            
+
             # 1. 精确匹配
             cur.execute("SELECT key, title, artist, level FROM songs WHERE UPPER(title) = ? OR UPPER(full_title) = ? LIMIT 1", (clean_up, clean_up))
             r = cur.fetchone()
             if r:
                 return r
-            
+
             # 2. 前缀/子串匹配（匹配词长度必须达到曲名长度的 55% 以上，防止三四字通用词匹配到完全无关的长曲名）
             cur.execute("SELECT key, title, artist, level FROM songs WHERE UPPER(title) LIKE ? OR UPPER(full_title) LIKE ? LIMIT 5", (f"%{clean}%", f"%{clean}%"))
             candidates = cur.fetchall()
@@ -982,9 +987,9 @@ class LiveStreamTracker:
         try:
             conn = sqlite3.connect(self.db_path)
             cur = conn.cursor()
-            
+
             hud_title_candidates = [
-                o["text"].strip() for o in obs 
+                o["text"].strip() for o in obs
                 if o.get("box") and o["box"][0] >= 1450 and 30 <= o["box"][1] <= 120
                 and len(o["text"].strip()) >= 3
                 and not any(k in o["text"].upper() for k in ["STAGE", "TIME", "LIMIT", "CREDIT", "X50", "OFF", "ON"])
@@ -1032,7 +1037,7 @@ class LiveStreamTracker:
                 raw_t = o["text"].strip()
                 if len(raw_t) < 4 or any(k in raw_t.upper() for k in ["STAGE", "THEME", "GENRE", "BEMANI", "ANOTHER", "HYPER", "CREDIT", "X50"]):
                     continue
-                
+
                 r = match_db_song(cur, raw_t)
                 if not r:
                     words = raw_t.split()
@@ -1067,7 +1072,7 @@ class LiveStreamTracker:
                     val = int(m.group(1))
                     if val > 500:
                         data["ex_score"] = val
-            
+
             m_pg = re.search(r'(?:PG|PO|PQ|PC)[:\s]*(\d+)', t)
             if m_pg: data["pgreat"] = int(m_pg.group(1))
             m_gr = re.search(r'(?:GR|GA|CR)[:\s]*(\d+)', t)
@@ -1084,7 +1089,7 @@ class LiveStreamTracker:
             if m_fst: data["fast"] = int(m_fst.group(1))
             m_slw = re.search(r'SLOW[:\s]*(\d+)', t)
             if m_slw: data["slow"] = int(m_slw.group(1))
-            
+
             # 血量 (屏幕中偏左下方的百分比)
             if o["box"][1] > 750 and 800 < o["box"][0] < 1050:
                 m_g = re.search(r'(\d{1,3})%', t)
@@ -1092,13 +1097,13 @@ class LiveStreamTracker:
             elif o["box"][1] > 200 and 150 < o["box"][0] < 300:
                 m_g = re.search(r'(\d{1,3})%', t)
                 if m_g: data["gauge_pct"] = int(m_g.group(1))
-                
+
         # 核心保证：若成功读取到 PG 与 GR，数学精确公式计算 EX Score = PG * 2 + GR
         if "pgreat" in data and "great" in data:
             calc_ex = data["pgreat"] * 2 + data["great"]
             if calc_ex > 0:
                 data["ex_score"] = calc_ex
-                
+
         return data
 
     def _persist_score(self, record: Dict[str, Any], user_id: int = 1):
@@ -1126,7 +1131,7 @@ class LiveStreamTracker:
                 "battle_type": b_type,
                 "mirror_type": m_type,
                 "mirror_desc": m_desc,
-                "has_ascr": True,
+                "has_ascr": None, # legacy Python analyzer has no verified A-SCR state
                 "displayed_lamp": record.get("displayed_lamp", "FAILED"),
                 "true_lamp": record.get("true_lamp", "FAILED"),
                 "clear_lamp": record.get("true_lamp", "FAILED"),

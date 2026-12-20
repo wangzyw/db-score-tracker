@@ -48,6 +48,9 @@ public:
         const std::string &title_text,
         const std::string &difficulty, int printed_level) const;
 
+    std::optional<MatchedChart> match_play_header(const std::string &header_text,
+                                                  const std::string &badge_text) const;
+
 private:
     std::vector<SongEntry> songs_;
 };

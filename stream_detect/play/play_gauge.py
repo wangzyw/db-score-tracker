@@ -123,29 +123,21 @@ def play_gauge(
     if total_red / total_colored > 0.82 and total_green < 40:
         return "hard gauge"
 
-    # 3. Check Assist vs Easy gauge (both red and green present, or teal-green easy bar)
-    if (total_red > 20 and total_green > 20) or (total_green > 300 and total_green / total_colored > 0.70):
-        # Compute horizontal distribution to find transition point
-        # Note: in DP 2P or right-aligned gauge bars, red is on the left 20% (Easy) or 40% (Assist) when full,
-        # or if < 80% in Easy gauge, only green segments remain lit while unlit red segments on the left have lower V.
-        red_cols = np.sum(red_mask, axis=0)
-        red_indices = np.where(red_cols > 2)[0]
-        bar_width = crop.shape[1]
-
-        if len(red_indices) > 0 and bar_width > 0 and total_red > 100:
-            red_span_ratio = float(red_indices[-1] - red_indices[0] + 1) / float(bar_width)
-            if red_span_ratio >= 0.30:
-                return "assist gauge"
-            else:
-                return "easy gauge"
-
-        # Check unlit/dim red vs green ratio across full bar (S > 45, V > 20)
-        dim_valid = (S > 45) & (V > 20)
-        dim_red = int(np.sum(dim_valid & ((H <= 12) | (H >= 165))))
-        dim_green = int(np.sum(dim_valid & (H >= 36) & (H <= 95)))
-        if dim_red + dim_green > 0 and (dim_red / float(dim_red + dim_green)) >= 0.32:
+    # 3. Assist vs Easy: measure red ZONE width by per-column vote (lit or unlit cells keep their
+    #    zone tint). EASY/NORMAL = ~20% red columns, ASSIST EASY = ~40% red columns. No purple cells.
+    h = crop.shape[0]
+    inner = slice(4, max(5, h - 4))
+    dim = (S > 45) & (V > 18)
+    col_red = np.sum((dim & ((H <= 12) | (H >= 165)))[inner], axis=0)
+    col_cool = np.sum((dim & (H >= 36) & (H <= 130))[inner], axis=0)
+    valid_cols = (col_red + col_cool) >= 4
+    n_valid = int(np.sum(valid_cols))
+    if n_valid > 0:
+        red_zone = float(np.sum(valid_cols & (col_red > col_cool))) / n_valid
+        if 0.31 <= red_zone <= 0.60:
             return "assist gauge"
-        return "easy gauge"
+        if 0.0 < red_zone < 0.31:
+            return "easy gauge" if total_green > 0.3 * total_colored else "normal gauge"
 
     return "normal gauge"
 
@@ -234,4 +226,3 @@ def extract_play_gauge_all(
         "clear_type": play_cleartype_from_gauge(gt, gp),
         "ex_score": play_exscore(img, obs=obs),
     }
-

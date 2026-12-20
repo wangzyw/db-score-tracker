@@ -37,7 +37,7 @@ Keep API token blank, block outbound POSTs and use a local fixture server
 for catalog/tier GETs during replay. Check SELECT A10 to H7, animated lights,
 both player sides, BATTLE near-end and shutter black transitions, rising
 MIR/RAN and AUTO-SCRATCH, 250ms skips, first DP frame, normal RESULT and a
-second song.
+second song. Check DB? review-only files under %LOCALAPPDATA%\iidx-dog-tracker\pending.
 Test source recreation and OBS shutdown. Measure actual accuracy and worker
 latency; identical Apple Vision and Tesseract results are not guaranteed.
 
