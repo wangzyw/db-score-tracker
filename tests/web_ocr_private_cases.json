@@ -1,0 +1,260 @@
+{
+  "IMG_1922.jpg": {
+    "sha256": "f51936e28d7d03115df9f5579d56dcd39ca36b0d8056c8e57848c2d55abe2202",
+    "expected": {
+      "title": "Harmony and Lovely",
+      "song_key": "harmlove",
+      "level": 11,
+      "notes": 2254,
+      "difficulty": "ANOTHER",
+      "battle_type": "DBM",
+      "has_ascr": false,
+      "mirror_type": "OFF/MIR",
+      "displayed_lamp": "E-CLEAR",
+      "ex_score": 2629,
+      "pgreat": 977,
+      "great": 675,
+      "good": 501,
+      "bad": 38,
+      "poor": 93,
+      "fast": 615,
+      "slow": 561,
+      "combo_break": 101,
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "options": [
+        "BATTLE",
+        "OFF/MIR"
+      ],
+      "miss_count": 131
+    }
+  },
+  "IMG_2036.jpeg": {
+    "sha256": "1640225016117496a82be8c086c14f30b13eb783087b3459db851c082cddcd64",
+    "expected": {
+      "title": "A MINSTREL",
+      "song_key": "a_minstr",
+      "level": 9,
+      "notes": 2374,
+      "difficulty": "ANOTHER",
+      "battle_type": "DBR",
+      "has_ascr": true,
+      "mirror_type": "RAN/RAN",
+      "displayed_lamp": "A-CLEAR",
+      "ex_score": 3409,
+      "pgreat": 1413,
+      "great": 583,
+      "good": 246,
+      "bad": 35,
+      "poor": 82,
+      "fast": 320,
+      "slow": 509,
+      "combo_break": 82,
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "options": [
+        "BATTLE",
+        "RAN/RAN",
+        "A-SCR"
+      ]
+    }
+  },
+  "IMG_2037.jpeg": {
+    "sha256": "b3cc751b9e6005c685081cd62afe7831dded707851d126dbd0aee5feb6ecf098",
+    "expected": {
+      "title": "夏の匂い。キミの残像。 ft. Kanae Asaba",
+      "song_key": "_ntnnioi",
+      "level": 10,
+      "notes": 2562,
+      "difficulty": "ANOTHER",
+      "battle_type": "DBR",
+      "has_ascr": true,
+      "mirror_type": "RAN/RAN",
+      "displayed_lamp": "FAILED",
+      "ex_score": 3750,
+      "pgreat": 1612,
+      "great": 526,
+      "good": 222,
+      "bad": 47,
+      "poor": 99,
+      "fast": 289,
+      "slow": 459,
+      "combo_break": 100,
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "options": [
+        "BATTLE",
+        "RAN/RAN",
+        "A-SCR"
+      ]
+    }
+  },
+  "IMG_2039.jpeg": {
+    "sha256": "4afa273c4f385e2705ab3e170036ae55e437705d556325416da05eb3221ba5f0",
+    "expected": {
+      "title": "Cosmic ERA",
+      "song_key": "cosmcera",
+      "level": 10,
+      "notes": 2712,
+      "difficulty": "HYPER",
+      "battle_type": "DBR",
+      "has_ascr": true,
+      "mirror_type": "RAN/RAN",
+      "displayed_lamp": "A-CLEAR",
+      "ex_score": 3555,
+      "pgreat": 1457,
+      "great": 641,
+      "good": 318,
+      "bad": 27,
+      "poor": 79,
+      "fast": 458,
+      "slow": 501,
+      "combo_break": 62,
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "options": [
+        "BATTLE",
+        "RAN/RAN",
+        "A-SCR"
+      ]
+    }
+  },
+  "Bitter-Chocolate-Striker-1P.jpg": {
+    "sha256": "8fd96d36d132f11924e885c2e2bcaaedd49205f081a5831884679ba69becb5a9",
+    "expected": {
+      "title": "BITTER CHOCOLATE STRIKER",
+      "song_key": "bitchoco",
+      "level": 10,
+      "notes": 2284,
+      "difficulty": "HYPER",
+      "battle_type": "DBM",
+      "has_ascr": true,
+      "mirror_type": "OFF/MIR",
+      "displayed_lamp": "A-CLEAR",
+      "true_lamp": "E-CLEAR",
+      "ex_score": 2453,
+      "pgreat": 904,
+      "great": 645,
+      "good": 455,
+      "bad": 18,
+      "poor": 56,
+      "fast": 528,
+      "slow": 572,
+      "combo_break": 46,
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "checksum_passed": true,
+      "options": [
+        "BATTLE",
+        "OFF/MIR",
+        "A-SCR"
+      ]
+    }
+  },
+  "Hype-The-Core-1P.jpg": {
+    "sha256": "cd57bcce7650dcccc2b249e72689978bc974f529066de3808c3174169d363171",
+    "expected": {
+      "title": "HYPE THE CORE",
+      "song_key": "hypecore",
+      "level": 10,
+      "notes": 2088,
+      "difficulty": "HYPER",
+      "battle_type": "DBM",
+      "has_ascr": true,
+      "mirror_type": "OFF/MIR",
+      "displayed_lamp": "FAILED",
+      "true_lamp": "FAILED",
+      "ex_score": 2427,
+      "pgreat": 998,
+      "great": 431,
+      "good": 416,
+      "bad": 46,
+      "poor": 97,
+      "fast": 439,
+      "slow": 408,
+      "combo_break": 95,
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "checksum_passed": true,
+      "options": [
+        "BATTLE",
+        "OFF/MIR",
+        "A-SCR"
+      ]
+    }
+  },
+  "Go-Ahead-Web-Result-Crop.png": {
+    "sha256": "51cf3992a06ea165ff72ca05f91518cec195d6c42b1358cad048d997765820ac",
+    "source": "Exact 826×622 pixel crop of a web screenshot showing the game result; not the original camera photo.",
+    "expected": {
+      "title": "Go Ahead!!",
+      "song_key": "goahead",
+      "level": 10,
+      "notes": 1620,
+      "difficulty": "HYPER",
+      "battle_type": "DBM",
+      "has_ascr": true,
+      "mirror_type": "OFF/MIR",
+      "displayed_lamp": "A-CLEAR",
+      "true_lamp": "E-CLEAR",
+      "ex_score": 1836,
+      "pgreat": 741,
+      "great": 354,
+      "good": 301,
+      "bad": 16,
+      "poor": 70,
+      "fast": 337,
+      "slow": 318,
+      "combo_break": 50,
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "checksum_passed": true,
+      "options": [
+        "BATTLE",
+        "OFF/MIR",
+        "A-SCR"
+      ]
+    }
+  },
+  "NPC-World-1P.jpg": {
+    "sha256": "f7bc8e37ca92aea9cceb36a6cda7f6943b3c516616a4ea9e507617597878ffee",
+    "source": "Original user-provided IMG_1656.jpg. The visible A-CLEAR and expected inferred A-CLEAR are distinct assertions; gauge 78% below the red zone.",
+    "expected": {
+      "title": "NPC World",
+      "song_key": "npcworld",
+      "level": 10,
+      "notes": 2310,
+      "difficulty": "ANOTHER",
+      "battle_type": "DBM",
+      "has_ascr": true,
+      "mirror_type": "OFF/MIR",
+      "displayed_lamp": "A-CLEAR",
+      "true_lamp": "A-CLEAR",
+      "ex_score": 2704,
+      "pgreat": 1066,
+      "great": 572,
+      "good": 402,
+      "bad": 41,
+      "poor": 103,
+      "fast": 481,
+      "slow": 493,
+      "combo_break": 96,
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "checksum_passed": true,
+      "options": [
+        "BATTLE",
+        "OFF/MIR",
+        "A-SCR"
+      ]
+    }
+  }
+}

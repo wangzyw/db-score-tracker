@@ -7,6 +7,19 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='88'>🐾</text></svg>">
   <link rel="stylesheet" href="/styles.css?v=20261128_nav_v2">
   <link rel="stylesheet" href="/obs-downloads.css?v=20261215_obs2win">
+<style>
+.ocr-crop-debug-admin[hidden]{display:none!important}
+.ocr-crop-debug-panel{margin:.65rem 0;padding:.55rem;border:1px solid #627a99;border-radius:.45rem;background:#111925;color:#edf4ff;opacity:1}
+html:not(.ocr-crop-debug-enabled) .ocr-crop-debug-panel{display:none}
+.ocr-crop-debug-heading,.ocr-crop-debug-legend{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;justify-content:space-between;font-size:.8rem}
+.ocr-crop-debug-legend,.ocr-crop-debug-values{margin-top:.45rem;font-size:.78rem;justify-content:flex-start}
+.ocr-crop-debug-scroll{overflow:auto;max-width:100%;margin-top:.4rem;overscroll-behavior:contain}
+.ocr-crop-debug-frame{position:relative;width:100%}
+.ocr-crop-debug-frame.is-zoomed{width:max(100%,900px)}
+.ocr-crop-debug-frame img{width:100%;height:auto;max-height:none;display:block}
+.ocr-crop-debug-frame svg{display:block;position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #preview-img{display:none}
+</style>
 </head>
 <body>
   <!-- Header -->
@@ -642,6 +655,10 @@
             </div>
           </div>
 
+          <label class="ocr-crop-debug-admin" hidden style="display:flex;gap:.45rem;align-items:center;margin:.55rem 0;font-size:.85rem">
+            <input type="checkbox" id="ocr-crop-debug" class="ocr-crop-debug-toggle" disabled onchange="setOcrCropDebug(this.checked)">
+            Debug：显示 OCR 裁框（选图前勾选，仅本机）
+          </label>
           <div class="preview-container" id="preview-wrapper" style="display: none;">
             <img id="preview-img" class="preview-img" alt="Score preview">
           </div>
@@ -1394,8 +1411,8 @@ python3 iidx_dog_obs_pusher_*.py</code></pre>
 
   <script src="/vendor/tesseract/tesseract.min.js"></script>
   <script src="/lamp-rules.js?v=20261215_v1"></script>
-  <script src="/local-recognition.js?v=20261208_169_v13"></script>
+  <script src="/local-recognition.js?v=e5bff9abab76"></script>
   <script src="/i18n.js?v=20261215_obs2win"></script>
-  <script src="/app.js?v=20261215_obs2win"></script>
+  <script src="/app.js?v=a8d1fd394ec7"></script>
 </body>
 </html>

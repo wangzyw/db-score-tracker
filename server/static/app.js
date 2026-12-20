@@ -7,6 +7,12 @@ let currentBattleFilter = "";
 
 // ----------------- USER MANAGEMENT & AUTH SYSTEM -----------------
 let authUser = null; // Currently logged-in user (null if guest / read-only)
+// OCR debug authorization is never inferred from the selected/spectated profile.
+let ocrDebugAdminId = null;
+let ocrDebugRequested = false;
+let ocrDebugRoleVersion = 0;
+let ocrDebugRolePending = false;
+let ocrDebugPermissionEpoch = 0;
 let claimTargetUser = null; // {id, dj_name} when claiming a legacy account
 
 function getCurrentUserId() {
@@ -92,10 +98,13 @@ function updateUserDisplay() {
 
 async function initAuthState() {
   const prevUid = getCurrentUserId();
+  const debugVersion = beginOcrDebugRoleCheck();
+  let debugAuth = null;
   try {
-    const res = await fetch("/api/auth/me");
+    const res = await fetch("/api/auth/me", {cache: "no-store"});
     if (res.ok) {
       const data = await res.json();
+      debugAuth = data;
       authUser = data.authenticated ? data.user : null;
       if (authUser) {
         if (!localStorage.getItem("iidx_user_id") || getCurrentUserId() === 0) {
@@ -114,6 +123,8 @@ async function initAuthState() {
     }
   } catch (e) {
     console.warn("Auth state check failed:", e);
+  } finally {
+    endOcrDebugRoleCheck(debugVersion, debugAuth);
   }
   updateUserDisplay();
   renderObsPluginTab();
@@ -301,6 +312,8 @@ async function handleAuthLogin() {
       return;
     }
     authUser = data.user;
+    clearOcrDebugRole();
+    void refreshOcrDebugRole();
     document.getElementById("login-password").value = "";
     setCurrentUser(authUser.id, authUser.dj_name);
     showAuthAlert(data.message || "登录成功！", false);
@@ -340,6 +353,8 @@ async function handleAuthRegisterOrClaim() {
       return;
     }
     authUser = data.user;
+    clearOcrDebugRole();
+    void refreshOcrDebugRole();
     cancelClaimMode(true);
     setCurrentUser(authUser.id, authUser.dj_name);
     showAuthAlert(data.message || "操作成功！", false);
@@ -350,6 +365,7 @@ async function handleAuthRegisterOrClaim() {
 }
 
 async function handleAuthLogout() {
+  clearOcrDebugRole();
   try {
     await fetch("/api/auth/logout", { method: "POST" });
   } catch (_) {}
@@ -532,6 +548,12 @@ let isLibraryLoaded = false;
 document.addEventListener("DOMContentLoaded", () => {
   updateUserDisplay();
   initAuthState();
+  window.addEventListener("focus", () => {
+    if (ocrDebugAdminId !== null) void refreshOcrDebugRole();
+  });
+  window.setInterval(() => {
+    if (ocrDebugAdminId !== null && !document.hidden && !ocrDebugRolePending) void refreshOcrDebugRole();
+  }, 30000);
   setupTabs();
   const showObsTab = () => {
     if (location.hash === "#tab-obs-plugin") switchTab("tab-obs-plugin");
@@ -1152,6 +1174,60 @@ function analyzeGaugeAndMaskCanvas(canvas) {
       }
     }
 
+    let frame1P=null, frameUncertain=false;
+    function fitGaugeRightFrame1P(){
+      // Coarse scan restricted to the right side of the 1P gauge. On FAILED
+      // screens the dark-red mask can continue past the player panel; it is
+      // used as inside evidence only, never to certify the location of the rim.
+      const span=cLast-cFirst;
+      if(span<.20*w)return null;
+      const xLo=Math.max(cFirst+Math.floor(w*.20),4);
+      const xHi=Math.min(sw-5,cLast+Math.floor(w*.025),cFirst+Math.floor(w*.44));
+      const dy=Math.max(2,Math.round(w/550));
+      const yLo=Math.floor(h*.07)-sy1, yHi=Math.min(sh-5,Math.floor(h*.255)-sy1);
+      const ym=(yLo+yHi)/2, candidates=[];
+      const value=(x,y)=>{
+        const i=(y*sw+x)*4;
+        return Math.min(imgData[i],imgData[i+1],imgData[i+2]);
+      };
+      for(let y=yLo;y<=yHi;y+=dy){
+        for(let x=xLo;x<=xHi;x++){
+          const ridge=value(x,y);
+          if(ridge<68 || ridge<value(x-1,y) || ridge<value(x+1,y))continue;
+          if(ridge-Math.max(value(x-3,y),value(x+3,y))<27)continue;
+          if(!bgMask[y*sw+x-3]&&!bgMask[y*sw+x-5]&&!bgMask[y*sw+x-8])continue;
+          candidates.push([x,y,ridge]);
+        }
+      }
+      if(!candidates.length)return null;
+      const bins=new Float32Array(sw);
+      let best=null;
+      for(let q=-12;q<=12;q++){
+        const a=q*.01;bins.fill(0);
+        for(const [x,y,v] of candidates){
+          const b=Math.round(x-a*(y-ym));
+          if(b>=0&&b<sw)bins[b]+=Math.min(v,150);
+        }
+        for(let b=xLo;b<=xHi;b++){
+          const score=bins[b]+.60*((bins[b-1]||0)+(bins[b+1]||0));
+          if(!best||score>best.score)best={a,b,score};
+        }
+      }
+      const points=candidates.filter(([x,y])=>Math.abs(x-best.b-best.a*(y-ym))<2);
+      const distinct=new Set(points.map(p=>p[1]));
+      const scanCount=Math.floor((yHi-yLo)/dy)+1;
+      if(distinct.size<scanCount*.48||
+         Math.max(...distinct)-Math.min(...distinct)<(yHi-yLo)*.72)return null;
+      const n=points.length,mx=points.reduce((z,p)=>z+p[0],0)/n,my=points.reduce((z,p)=>z+p[1],0)/n;
+      const denom=points.reduce((z,p)=>z+(p[1]-my)**2,0);
+      if(denom<100)return null;
+      const a=points.reduce((z,p)=>z+(p[1]-my)*(p[0]-mx),0)/denom;
+      if(Math.abs(a)>.14)return null;
+      const f=y=>sx1+mx+a*(y-my);
+      return {rightCenter:f(ym), rightLine:[[f(yLo),yLo+sy1],[f(yHi),yHi+sy1]],
+        support:distinct.size/scanCount, slope:a};
+    }
+
     let cFirst = -1, cLast = -1, activeCols = 0;
     for (let x = 0; x < sw; x++) {
       if (colHits[x] / refH > 0.26) {
@@ -1174,17 +1250,17 @@ function analyzeGaugeAndMaskCanvas(canvas) {
           gap = 0;
         }
       }
-      if ((cLast - cFirst) > Math.floor(w * 0.345)) {
-        const searchLo = Math.min(cLast, cFirst + Math.floor(w * 0.255));
-        const searchHi = Math.min(cLast, cFirst + Math.floor(w * 0.335));
-        let minVal = Infinity, bestX = searchHi;
-        for (let x = searchLo; x <= searchHi; x++) {
-          if (colHits[x] < minVal) {
-            minVal = colHits[x];
-            bestX = x;
-          }
-        }
-        cLast = bestX;
+      frame1P=fitGaugeRightFrame1P();
+      // Never cut a 1P gauge because its color seed is wider than a ratio alone.
+      // The silver rim is measured independently of the color's right extent.
+      if(frame1P){
+        frame1P.seedRight=sx1+cLast;
+        const inset=Math.max(1,Math.round(w/720));
+        const edge=Math.min(sw-1,Math.round(frame1P.rightCenter-sx1)-inset);
+        if(edge>cFirst) cLast=edge;
+        frame1P.usedRight=sx1+cLast;
+      }else if(cLast-cFirst>Math.floor(w*.345)){
+        frameUncertain=true;
       }
     } else if (sideLabel === "2P" && cFirst >= 0 && (cLast - cFirst) > Math.floor(w * 0.345)) {
       const searchLo = Math.max(cFirst, cLast - Math.floor(w * 0.33));
@@ -1301,7 +1377,8 @@ function analyzeGaugeAndMaskCanvas(canvas) {
       gx1: candGx1,
       gx2: candGx2,
       gy1: candGy1,
-      gy2: candGy2
+      gy2: candGy2,
+      frame1P,frameUncertain
     };
   }
 
@@ -1685,6 +1762,8 @@ function analyzeGaugeAndMaskCanvas(canvas) {
   return {
     has_gauge: hasGauge,
     player_side: playerSide,
+    gaugeFrame1P: best.frame1P || null,
+    gaugeFrameUncertain: best.frameUncertain===true,
     gauge_box: {
       x1: Number((gx1 / w).toFixed(3)),
       y1: Number((gy1 / h).toFixed(3)),
@@ -2590,6 +2669,10 @@ async function handleImageUpload(file) {
   if (previewImg.dataset.objectUrl) URL.revokeObjectURL(previewImg.dataset.objectUrl);
   previewImg.dataset.objectUrl = URL.createObjectURL(file);
   previewImg.src = previewImg.dataset.objectUrl;
+  previewWrapper.querySelector(".ocr-crop-debug-panel")?.remove();
+  const debugEpoch = await prepareOcrCropDebug();
+  const showCrops = debugEpoch !== null;
+  let cropDebug = null;
   previewWrapper.style.display = "block";
 
   loadingEl.innerHTML = `
@@ -2609,7 +2692,9 @@ async function handleImageUpload(file) {
       if (status) status.innerText = "正在设备本地识别成绩图...";
       data = await recognizeIIDXLocally(compressedBlob, (percent) => {
         if (status) status.innerText = `正在设备本地识别成绩图... ${percent}%`;
-      });
+      }, showCrops ? value => {
+        if (debugEpoch === ocrDebugPermissionEpoch && ocrCropDebugEnabled()) cropDebug = value;
+      } : undefined);
     } else {
       throw new Error("浏览器本地识别引擎未加载，请刷新页面重试");
     }
@@ -2617,6 +2702,7 @@ async function handleImageUpload(file) {
     if (!data) throw new Error("未能完成识别");
 
     currentRecognizedData = data;
+    if (cropDebug && debugEpoch === ocrDebugPermissionEpoch) mountOcrCropDebug(previewWrapper, previewImg.dataset.objectUrl, cropDebug);
     renderScanResult(data);
 
     if (data.success && data.auto_saved) {
@@ -2681,6 +2767,168 @@ async function saveScoreData(d) {
   currentDbm9Data = null;
   currentDbm10Data = null;
   return result;
+}
+
+// Debug observations are delivered only by an in-memory callback; neither the
+// original nor the boxes are serialized into score data or feedback metadata.
+function canUseOcrCropDebug() {
+  return !ocrDebugRolePending && ocrDebugAdminId !== null;
+}
+
+function syncOcrCropDebugUI() {
+  const allowed = canUseOcrCropDebug();
+  const active = allowed && ocrDebugRequested;
+  document.documentElement.classList.toggle("ocr-crop-debug-enabled", active);
+  document.querySelectorAll(".ocr-crop-debug-admin").forEach(label => { label.hidden = !allowed; });
+  document.querySelectorAll(".ocr-crop-debug-toggle").forEach(input => {
+    input.checked = active;
+    input.disabled = !allowed;
+  });
+  if (!ocrDebugRequested) {
+    document.querySelectorAll(".ocr-crop-debug-panel").forEach(panel => panel.remove());
+  }
+}
+
+function clearOcrDebugRole() {
+  ++ocrDebugRoleVersion;
+  ++ocrDebugPermissionEpoch;
+  ocrDebugRolePending = false;
+  ocrDebugAdminId = null;
+  ocrDebugRequested = false;
+  syncOcrCropDebugUI();
+}
+
+function beginOcrDebugRoleCheck() {
+  ocrDebugRolePending = true;
+  syncOcrCropDebugUI();
+  return ++ocrDebugRoleVersion;
+}
+
+function endOcrDebugRoleCheck(version, data) {
+  if (version !== ocrDebugRoleVersion) return;
+  const nextId = data?.authenticated === true && data.user?.is_admin === true &&
+    Number.isSafeInteger(data.user.id) && data.user.id > 0 ? data.user.id : null;
+  if (nextId === null || nextId !== ocrDebugAdminId) {
+    ocrDebugRequested = false;
+    ++ocrDebugPermissionEpoch;
+  }
+  ocrDebugAdminId = nextId;
+  ocrDebugRolePending = false;
+  syncOcrCropDebugUI();
+}
+
+async function refreshOcrDebugRole() {
+  const version = beginOcrDebugRoleCheck();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  let data = null;
+  try {
+    const response = await fetch("/api/auth/me", {cache: "no-store", signal: controller.signal});
+    if (response.ok) data = await response.json();
+  } catch (_) {
+    // A missing, expired, or unreachable session never enables debug.
+  } finally {
+    clearTimeout(timer);
+    endOcrDebugRoleCheck(version, data);
+  }
+}
+
+function ocrCropDebugEnabled() {
+  return canUseOcrCropDebug() && ocrDebugRequested;
+}
+
+function setOcrCropDebug(on) {
+  const next = on === true && canUseOcrCropDebug();
+  if (next !== ocrDebugRequested) ++ocrDebugPermissionEpoch;
+  ocrDebugRequested = next;
+  syncOcrCropDebugUI();
+}
+
+async function prepareOcrCropDebug() {
+  if (!ocrCropDebugEnabled()) return null;
+  await refreshOcrDebugRole();
+  return ocrCropDebugEnabled() ? ocrDebugPermissionEpoch : null;
+}
+
+function mountOcrCropDebug(host, source, debug) {
+  if (!host || !source || !ocrCropDebugEnabled()) return;
+  const panel = document.createElement("div");
+  panel.className = "ocr-crop-debug-panel";
+  const title = document.createElement("strong");
+  title.textContent = "OCR Debug · 实际裁框（仅在本机）";
+  const bar = document.createElement("div");
+  bar.className = "ocr-crop-debug-heading";
+  bar.append(title);
+  const zoom = document.createElement("button");
+  zoom.type = "button"; zoom.className = "btn-secondary";
+  zoom.textContent = "放大"; zoom.setAttribute("aria-pressed","false");
+  bar.append(zoom);
+  panel.append(bar);
+  const scroller = document.createElement("div");
+  scroller.className="ocr-crop-debug-scroll"; panel.append(scroller);
+  const frame = document.createElement("div"); frame.className = "ocr-crop-debug-frame"; scroller.append(frame);
+  zoom.addEventListener("click",()=>{
+    const on=frame.classList.toggle("is-zoomed");
+    zoom.textContent=on?"缩小":"放大"; zoom.setAttribute("aria-pressed",String(on));
+  });
+  const img = new Image();
+  img.alt = "显示完整结算画面与 OCR 裁框";
+  const isFile = source instanceof Blob;
+  const imageUrl = isFile ? URL.createObjectURL(source) : source;
+  if (isFile) {
+    img.addEventListener("load",()=>URL.revokeObjectURL(imageUrl),{once:true});
+    img.addEventListener("error",()=>URL.revokeObjectURL(imageUrl),{once:true});
+  }
+  img.src = imageUrl; frame.append(img);
+  if (debug?.width && debug?.height && debug.regions.length) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg","svg");
+    svg.setAttribute("viewBox",`0 0 ${debug.width} ${debug.height}`);
+    svg.setAttribute("preserveAspectRatio","none");
+    svg.setAttribute("aria-hidden","true");
+    const colors={cyan:"#20f4ff",yellow:"#fff357",orange:"#ffab46",violet:"#e1a5ff",green:"#60ff95",pink:"#ff7fbe"};
+    const legend=document.createElement("div");legend.className="ocr-crop-debug-legend";
+    for (const r of debug.regions) {
+      const projected = Array.isArray(r.points);
+      const rect=document.createElementNS(svg.namespaceURI,projected?"polygon":"rect");
+      const geometry=projected ? {points:r.points.map(p=>p.join(",")).join(" ")}
+        : {x:r.x,y:r.y,width:r.w,height:r.h};
+      for (const [name,value] of Object.entries({...geometry,fill:"none",stroke:colors[r.color]||"#fff",
+        "stroke-width":r.inner?1:2,"vector-effect":"non-scaling-stroke"})) rect.setAttribute(name,value);
+      if (r.inner) rect.setAttribute("stroke-dasharray","2 2");
+      rect.setAttribute("data-crop",r.name);
+      svg.append(rect);
+      if (!r.inner) {
+        const key=document.createElement("span");key.style.color=colors[r.color]||"#fff";key.textContent=r.name;
+        legend.append(key);
+      }
+    }
+    frame.append(svg);panel.append(legend);
+  } else {
+    const note=document.createElement("div");
+    note.textContent="这张图没有可显示的裁框（可能在定位结算画面时就失败了）。";panel.append(note);
+  }
+  if(debug?.numeric){
+    const n=debug.numeric, format=x=>x??"—";
+    const summary=document.createElement("div");summary.className="ocr-crop-debug-values";
+    summary.textContent=`EX ${format(n.exScore)}（${n.exSource}，SCORE 首选 ${format(n.visualEx)}） · PGREAT ${format(n.pgreat)} · GREAT ${format(n.great)} · GOOD ${format(n.good)} · BAD ${format(n.bad)} · POOR ${format(n.poor)}`;
+    panel.append(summary);
+  }
+  host.append(panel);
+}
+
+function batchRecognitionFailure(data) {
+  if (data?.is_battle === false) return "非 BATTLE 模式成绩图（仅收录 DBM/DBR 双侧成绩）";
+  if (!data?.title) return "未能匹配到曲库谱面";
+  const fmt = count => Number.isFinite(count) ? String(count) : "未读到";
+  const reason = data.ex_score == null ? "EX 数字未读到"
+    : data.pgreat == null || data.great == null ? "判定数字不齐"
+    : data.ex_score !== data.pgreat * 2 + data.great ? "EX 与判定校验不符"
+    : data.max_ex != null && data.ex_score > data.max_ex ? "EX 超过这个谱面的上限"
+    : data.ex_score < 300 ? "EX 未达保存门槛" : "未通过成绩校验";
+  const script = document.querySelector('script[src*="/local-recognition.js"]');
+  const version = script ? new URL(script.src).searchParams.get("v") : null;
+  return reason + "（EX " + fmt(data.ex_score) + " · PGREAT " + fmt(data.pgreat) + " · GREAT " + fmt(data.great)
+    + (version ? " · OCR " + version : "") + "）";
 }
 
 async function handleBatchImageUpload(fileList) {
@@ -2781,6 +3029,9 @@ async function handleBatchImageUpload(fileList) {
   const userId = getCurrentUserId();
   for (let i = 0; i < files.length; i++) {
     const rawFile = files[i];
+    const debugEpoch = await prepareOcrCropDebug();
+    const showCrops = debugEpoch !== null;
+    let cropDebug = null;
     let previewUrl = "";
     try {
       previewUrl = URL.createObjectURL(rawFile);
@@ -2791,7 +3042,9 @@ async function handleBatchImageUpload(fileList) {
       if (typeof window.recognizeIIDXLocally !== "function") {
         throw new Error("浏览器本地识别引擎未加载");
       }
-      const data = await recognizeIIDXLocally(compressedBlob);
+      const data = await recognizeIIDXLocally(compressedBlob, undefined, showCrops ? value => {
+        if (debugEpoch === ocrDebugPermissionEpoch && ocrCropDebugEnabled()) cropDebug = value;
+      } : undefined);
       if (data && data.success && data.is_battle && data.ex_score) {
         await saveScoreData(data);
         data.auto_saved = true;
@@ -2800,22 +3053,20 @@ async function handleBatchImageUpload(fileList) {
         data._previewUrl = previewUrl;
         data._fileName = rawFile.name;
         batchRecognizedItems.push(data);
-        appendBatchResultCard(data, itemIdx);
+        appendBatchResultCard(data, itemIdx, cropDebug && debugEpoch === ocrDebugPermissionEpoch ? {cropDebug} : null);
       } else {
         skippedCount++;
-        const reason = data && data.is_battle === false
-          ? "非 BATTLE 模式成绩图（仅收录 DBM/DBR 双侧成绩）"
-          : (data && data.title ? "未能读取有效 EX 分数" : "未能匹配到曲库谱面");
+        const reason = batchRecognitionFailure(data);
         const failIdx = batchFailedItems.length;
         batchFailedItems.push({ file: rawFile, fileName: rawFile.name, reason, data: data || null, uploaded: false });
-        appendBatchSkippedCard(rawFile.name, previewUrl, reason, failIdx);
+        appendBatchSkippedCard(rawFile.name, previewUrl, reason, failIdx, cropDebug && debugEpoch === ocrDebugPermissionEpoch ? {cropDebug} : null);
       }
     } catch (e) {
       skippedCount++;
       const reason = e.message || "上传解析失败";
       const failIdx = batchFailedItems.length;
       batchFailedItems.push({ file: rawFile, fileName: rawFile.name, reason, data: null, uploaded: false });
-      appendBatchSkippedCard(rawFile.name, previewUrl, reason, failIdx);
+      appendBatchSkippedCard(rawFile.name, previewUrl, reason, failIdx, cropDebug && debugEpoch === ocrDebugPermissionEpoch ? {cropDebug} : null);
       console.error("Batch recognition error:", e);
     } finally {
       doneCount++;
@@ -2829,7 +3080,7 @@ async function handleBatchImageUpload(fileList) {
   currentDbm10Data = null;
 }
 
-function appendBatchResultCard(data, idx) {
+function appendBatchResultCard(data, idx, debug) {
   const batchList = document.getElementById("scanner-batch-list");
   if (!batchList) return;
 
@@ -2840,7 +3091,7 @@ function appendBatchResultCard(data, idx) {
 
   const lamp = data.true_lamp || data.displayed_lamp || "CLEAR";
   const lampClass = getLampBadgeClass(lamp);
-  const photoUrl = data.uploaded_file || data._previewUrl || "";
+  const photoUrl = data._previewUrl || (data.uploaded_file && !data.uploaded_file.startsWith("local://") ? data.uploaded_file : "");
   const containerId = `batch-tier-vote-${idx}`;
 
   card.innerHTML = `
@@ -2900,6 +3151,7 @@ function appendBatchResultCard(data, idx) {
     <div id="${containerId}" class="tier-vote-container" style="margin-top: 0.6rem; border-top: 1px solid var(--border-color); padding-top: 0.8rem;"></div>
   `;
 
+  if (debug) mountOcrCropDebug(card, photoUrl, debug.cropDebug);
   batchList.appendChild(card);
 
   // Immediately load Tier Voting & Comments for this song!
@@ -2909,7 +3161,7 @@ function appendBatchResultCard(data, idx) {
   }
 }
 
-function appendBatchSkippedCard(fileName, previewUrl, reason, failIdx) {
+function appendBatchSkippedCard(fileName, previewUrl, reason, failIdx, debug) {
   const batchList = document.getElementById("scanner-batch-list");
   if (!batchList) return;
 
@@ -2939,6 +3191,7 @@ function appendBatchSkippedCard(fileName, previewUrl, reason, failIdx) {
       ` : ''}
     </div>
   `;
+  if (debug) mountOcrCropDebug(card, previewUrl, debug.cropDebug);
   batchList.appendChild(card);
 }
 
@@ -2966,9 +3219,7 @@ function renderScanResult(data) {
     if (data.is_battle === false) {
       alert("⚠️ 识别未通过：非 BATTLE 模式成绩图。\n本工具专用于 DBM / DBR 模式，仅收录双侧 BATTLE 成绩。");
     } else {
-      const reason = !data.song_key
-        ? "未能可靠匹配曲目"
-        : (!data.ex_score ? "未能读取 EX 分数" : "成绩数学校验未通过");
+      const reason = batchRecognitionFailure(data);
       alert(`⚠️ 识别未通过：${reason}。\n请保持结算画面完整、横向拍摄并避免反光后重试。`);
     }
     document.getElementById("scanner-placeholder").style.display = "block";
@@ -4151,6 +4402,9 @@ function viewCurrentModalPhoto() {
 
 async function handleModalScanFile(file) {
   if (!file || !selectedModalChart) return;
+  const debugEpoch = await prepareOcrCropDebug();
+  const showCrops = debugEpoch !== null;
+  let cropDebug = null;
   pendingModalRecognition = null;
   const statusEl = document.getElementById("modal-scan-status");
   if (statusEl) {
@@ -4173,7 +4427,9 @@ async function handleModalScanFile(file) {
     // Device-local OCR only (fast, zero cloud CPU load)
     if (typeof window.recognizeIIDXLocally === "function") {
       if (loadingText) loadingText.innerText = "正在设备本地识别成绩图...";
-      data = await recognizeIIDXLocally(compressedBlob);
+      data = await recognizeIIDXLocally(compressedBlob, undefined, showCrops ? value => {
+        if (debugEpoch === ocrDebugPermissionEpoch && ocrCropDebugEnabled()) cropDebug = value;
+      } : undefined);
     } else {
       throw new Error("浏览器本地识别引擎未加载，请刷新页面重试");
     }
@@ -4182,15 +4438,14 @@ async function handleModalScanFile(file) {
       if (statusEl) {
         statusEl.style.display = "block";
         statusEl.style.borderColor = "#ff5252";
-        const failReason = data.is_battle === false
-          ? "非 BATTLE 模式成绩图（仅收录 DBM/DBR 模式）"
-          : "未能完整提取有效 EX 分数或数学校验未通过";
+        const failReason = escapeHtml(batchRecognitionFailure(data));
         statusEl.innerHTML = `
           <div style="color: #ff5252; font-weight: 700;">
             ❌ 识别失败: ${failReason}
           </div>
         `;
       }
+      if (cropDebug && debugEpoch === ocrDebugPermissionEpoch) mountOcrCropDebug(statusEl, file, cropDebug);
       return;
     }
 
@@ -4219,6 +4474,7 @@ async function handleModalScanFile(file) {
         </button>
       `;
     }
+    if (cropDebug && debugEpoch === ocrDebugPermissionEpoch) mountOcrCropDebug(statusEl, file, cropDebug);
   } catch (err) {
     console.error("Modal scan error:", err);
     if (statusEl) {
