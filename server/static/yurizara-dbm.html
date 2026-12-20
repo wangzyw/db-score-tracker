@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>有理皿DBM · IIDX.DOG</title>
+<meta name="description" content="无需 A-SCR 的 IIDX DBM 人力可打谱面，按 7、8、9、10、11 级与 MIRROR 侧整理。">
+<link rel="stylesheet" href="/styles.css?v=20261128_nav_v2">
+<style>
+.yurizara{max-width:75rem;margin:0 auto;padding:clamp(.8rem,2.5vw,2rem)}
+.yurizara h1{margin:1rem 0 .5rem}.yurizara p{line-height:1.6}
+.yurizara .jump{display:flex;gap:.5rem;flex-wrap:wrap;margin:1rem 0}
+.yurizara a{color:#fcd34d;text-underline-offset:.19em}.yurizara a:focus-visible{outline:2px solid #fcd34d;outline-offset:2px}
+.yurizara .dbr-tier-header,.yurizara .dbr-chart-card{cursor:default}
+.yurizara .dbr-tier-section{margin-block:1.2rem;scroll-margin-top:.8rem}
+.yurizara .dbr-tier-header h2{margin:0;font-size:1rem}
+.yurizara .card-title-text{overflow:visible;white-space:normal;overflow-wrap:anywhere}
+.yurizara .card-main-tier-label{white-space:nowrap;font-size:.72rem}
+</style>
+<script defer src="/yurizara-dbm.js?v=7"></script>
+</head>
+<body>
+<main class="yurizara">
+<a href="/">‹ IIDX.DOG 首页</a>
+<h1>有理皿DBM</h1>
+<p>无需 A-SCR（免盘）也能人力游玩的 DBM 谱面。只标 1P 或 2P 时，在该侧开 MIRROR；没有 MIRROR 标签时两边都可以。</p>
+<div class="jump" role="navigation" aria-label="跳转到等级">
+<a class="tier-nav-pill" href="#dbm11">☆11 DBM</a><a class="tier-nav-pill" href="#dbm10">☆10 DBM</a><a class="tier-nav-pill" href="#dbm9">☆9 DBM</a><a class="tier-nav-pill" href="#dbm8">☆8 DBM</a><a class="tier-nav-pill" href="#dbm7">☆7 DBM</a>
+</div>
+<p id="dbm-lamp-status" role="status"></p>
+<div id="dbm-guide" aria-live="polite"><p>读取谱面中…</p></div>
+<noscript><a href="/yurizara-dbm.json">查看谱面数据（JSON）</a></noscript>
+</main></body></html>

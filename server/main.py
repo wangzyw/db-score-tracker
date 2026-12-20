@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 from datetime import datetime
 from typing import Optional, List
-from fastapi import FastAPI, Request, UploadFile, File, Form, Query, HTTPException
+from fastapi import FastAPI, Request, UploadFile, File, Form, Query, HTTPException, Depends
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -34,6 +34,8 @@ sys.path.append(PROJECT_ROOT)
 
 from core_engine.live_tracker import LiveStreamTracker
 from core_engine.obs_bridge import OBSAutoBridge
+from core_engine.dbm_no_ascr import ensure_schema as ensure_no_ascr_schema, normalize_ingest_ascr, public_guide_lamps
+from core_engine.score_projection import ensure_normal_score_view, MANUAL_OVERRIDE
 from server.auth import (
     SESSION_COOKIE_NAME,
     clear_session_cookie,
@@ -86,6 +88,7 @@ obs_bridge = OBSAutoBridge(live_tracker)
 
 def init_db():
     conn = sqlite3.connect(DB_PATH)
+    ensure_no_ascr_schema(conn)
     cur = conn.cursor()
     # Create users table
     cur.execute("""
@@ -101,7 +104,7 @@ def init_db():
     # Check if columns exist in scores table, add if missing
     cur.execute("PRAGMA table_info(scores)")
     columns = [row[1] for row in cur.fetchall()]
-    
+
     needed_cols = [
         ("battle_type", "TEXT DEFAULT 'DBM'"),
         ("mirror_type", "TEXT DEFAULT 'OFF/MIR'"),
@@ -115,7 +118,7 @@ def init_db():
     for col_name, col_def in needed_cols:
         if col_name not in columns:
             cur.execute(f"ALTER TABLE scores ADD COLUMN {col_name} {col_def}")
-            
+
     cur.execute("UPDATE scores SET user_id = 1 WHERE user_id IS NULL")
 
     # Create chart_votes table for tier voting & comment system
@@ -144,6 +147,7 @@ def init_db():
     if "is_cn" not in cv_cols:
         cur.execute("ALTER TABLE chart_votes ADD COLUMN is_cn INTEGER DEFAULT 0")
 
+    ensure_normal_score_view(conn)
     conn.commit()
     conn.close()
 
@@ -183,7 +187,7 @@ class SaveScoreRequest(BaseModel):
     battle_type: str = "DBM"           # "DBR" or "DBM"
     mirror_type: str = "OFF/MIR"       # "OFF/MIR", "MIR/OFF", "RAN/RAN"
     mirror_desc: Optional[str] = "右M (1P OFF / 2P MIR)"
-    has_ascr: bool = True
+    has_ascr: Optional[bool] = None
     displayed_lamp: Optional[str] = "A-CLEAR"
     true_lamp: str = "E-CLEAR"
     lamp_reason: Optional[str] = ""
@@ -593,21 +597,21 @@ def get_stats(user_id: int = Query(1)):
     cur.execute("SELECT tag_cn, COUNT(*) FROM songs GROUP BY tag_cn")
     tag_counts = {row[0]: row[1] for row in cur.fetchall()}
 
-    cur.execute("SELECT COUNT(*) FROM scores WHERE user_id = ?", (user_id,))
+    cur.execute("SELECT COUNT(*) FROM scores_normal_view WHERE user_id = ?", (user_id,))
     total_saved_scores = cur.fetchone()[0]
 
-    cur.execute("SELECT COUNT(*) FROM scores WHERE user_id = ? AND image_path IS NOT NULL AND image_path != '' AND image_path NOT LIKE 'stream:%'", (user_id,))
+    cur.execute("SELECT COUNT(*) FROM scores_normal_view WHERE user_id = ? AND image_path IS NOT NULL AND image_path != '' AND image_path NOT LIKE 'stream:%'", (user_id,))
     photo_scores_count = cur.fetchone()[0]
 
-    cur.execute("SELECT COUNT(*) FROM scores WHERE user_id = ? AND (source = 'streaming' OR image_path LIKE 'stream:%' OR (score > 0 AND (image_path IS NULL OR image_path = '')))", (user_id,))
+    cur.execute("SELECT COUNT(*) FROM scores_normal_view WHERE user_id = ? AND (source = 'streaming' OR image_path LIKE 'stream:%' OR (score > 0 AND (image_path IS NULL OR image_path = '')))", (user_id,))
     streaming_scores_count = cur.fetchone()[0]
 
     manual_lamp_count = total_saved_scores - photo_scores_count - streaming_scores_count
 
-    cur.execute("SELECT true_lamp, COUNT(*) FROM scores WHERE user_id = ? GROUP BY true_lamp", (user_id,))
+    cur.execute("SELECT true_lamp, COUNT(*) FROM scores_normal_view WHERE user_id = ? GROUP BY true_lamp", (user_id,))
     lamp_counts = {row[0]: row[1] for row in cur.fetchall() if row[0]}
 
-    cur.execute("SELECT battle_type, COUNT(*) FROM scores WHERE user_id = ? GROUP BY battle_type", (user_id,))
+    cur.execute("SELECT battle_type, COUNT(*) FROM scores_normal_view WHERE user_id = ? GROUP BY battle_type", (user_id,))
     battle_counts = {row[0]: row[1] for row in cur.fetchall() if row[0]}
 
     conn.close()
@@ -690,7 +694,7 @@ def list_songs(
             SELECT c.style, c.difficulty, c.level, c.notes, c.max_ex,
                    sc.true_lamp, sc.battle_type, sc.mirror_type, sc.score, sc.dj_level
             FROM charts c
-            LEFT JOIN scores sc ON c.song_key = sc.song_key AND c.style = sc.style AND c.difficulty = sc.difficulty AND sc.user_id = ?
+            LEFT JOIN scores_normal_view sc ON c.song_key = sc.song_key AND c.style = sc.style AND c.difficulty = sc.difficulty AND sc.user_id = ?
             WHERE c.song_key = ?
             ORDER BY c.style ASC, c.level ASC
         """, (user_id, s["key"]))
@@ -713,15 +717,19 @@ def get_song(key: str, user_id: int = Query(1)):
     cur.execute("""
         SELECT c.*, sc.true_lamp, sc.battle_type, sc.mirror_type, sc.dj_level, sc.score, sc.score_rate, sc.played_at
         FROM charts c
-        LEFT JOIN scores sc ON c.song_key = sc.song_key AND c.style = sc.style AND c.difficulty = sc.difficulty AND sc.user_id = ?
+        LEFT JOIN scores_normal_view sc ON c.song_key = sc.song_key AND c.style = sc.style AND c.difficulty = sc.difficulty AND sc.user_id = ?
         WHERE c.song_key = ?
     """, (user_id, key))
     song["charts"] = [dict(r) for r in cur.fetchall()]
     conn.close()
     return song
 
+async def _score_ingest_json(request: Request):
+    # Read original typed JSON, not the Pydantic default or coercion of has_ascr.
+    return await request.json()
+
 @app.post("/api/scores")
-def save_score(req: SaveScoreRequest, request: Request):
+def save_score(req: SaveScoreRequest, request: Request, raw_event=Depends(_score_ingest_json)):
     from core_engine.score_upsert import upsert_best_score
 
     user_id = req.user_id or 1
@@ -751,7 +759,7 @@ def save_score(req: SaveScoreRequest, request: Request):
         "battle_type": req.battle_type,
         "mirror_type": req.mirror_type,
         "mirror_desc": req.mirror_desc,
-        "has_ascr": req.has_ascr,
+        "has_ascr": normalize_ingest_ascr(raw_event),
         "displayed_lamp": req.displayed_lamp or lamp_to_save,
         "true_lamp": lamp_to_save,
         "clear_lamp": lamp_to_save,
@@ -777,6 +785,17 @@ def save_score(req: SaveScoreRequest, request: Request):
     conn.close()
     return {"success": True, "score_id": score_id}
 
+@app.get("/api/yurizara-dbm/lamps")
+def get_yurizara_lamps(user_id: int = Query(..., ge=1)):
+    # Same public-profile visibility as /api/dbm-table, but lamp only and guide charts only.
+    with open(os.path.join(STATIC_DIR, "yurizara-dbm.json"), encoding="utf-8") as guide:
+        cards = json.load(guide)["charts"]
+    conn = get_db()
+    try:
+        return {"lamps": public_guide_lamps(conn, user_id, cards)}
+    finally:
+        conn.close()
+
 @app.get("/api/scores")
 def list_scores(
     battle_type: Optional[str] = None,
@@ -789,7 +808,7 @@ def list_scores(
 
     query = """
         SELECT sc.*,
-               CASE 
+               CASE
                    WHEN sc.source = 'streaming' OR sc.image_path LIKE 'stream:%' THEN 'streaming'
                    WHEN sc.source = 'photo' THEN 'photo'
                    WHEN sc.source = 'manual' THEN 'manual'
@@ -807,9 +826,9 @@ def list_scores(
                c.notes AS sp_notes,
                CASE WHEN sc.battle_type IN ('DBR', 'DBM') THEN (c.notes * 2) ELSE c.notes END as notes,
                CASE WHEN sc.battle_type IN ('DBR', 'DBM') THEN (c.notes * 4) ELSE (c.notes * 2) END as max_ex
-        FROM scores sc
+        FROM scores_normal_view sc
         JOIN songs s ON sc.song_key = s.key
-        JOIN charts c ON sc.song_key = c.song_key 
+        JOIN charts c ON sc.song_key = c.song_key
              AND c.style = (CASE WHEN sc.battle_type IN ('DBR', 'DBM') THEN 'SP' ELSE 'DP' END)
              AND c.difficulty = sc.difficulty
         WHERE sc.user_id = ?
@@ -1052,8 +1071,8 @@ def get_chart_leaderboard(
     rows = cur.execute(
         """
         SELECT sc.user_id, u.dj_name, sc.score, sc.score_rate, sc.dj_level,
-               sc.true_lamp, sc.clear_lamp, sc.played_at
-        FROM scores sc
+               sc.true_lamp, sc.clear_lamp, sc.played_at, sc.has_ascr, sc.lamp_has_ascr, sc.score_true_lamp, sc.lamp_score_id
+        FROM scores_normal_view sc
         JOIN users u ON u.id = sc.user_id
         WHERE sc.song_key = ? AND UPPER(sc.difficulty) = ? AND UPPER(sc.battle_type) = ?
         """,
@@ -1074,6 +1093,8 @@ def get_chart_leaderboard(
                 "score_rate": r["score_rate"],
                 "dj_level": r["dj_level"],
                 "clear_lamp": lamp,
+                "score_has_ascr": r["has_ascr"], "lamp_has_ascr": r["lamp_has_ascr"],
+                "score_true_lamp": r["score_true_lamp"], "lamp_score_id": r["lamp_score_id"],
                 "lamp_rank": LAMP_ORDER.get(lamp, 0),
                 "updated_at": r["played_at"] or "",
             }
@@ -1123,7 +1144,7 @@ def get_dbr_table(
                s.title AS base_title,
                s.subtitle,
                COALESCE(NULLIF(s.full_title, ''), s.title) AS song_title,
-               CASE 
+               CASE
                    WHEN sc.source = 'streaming' OR sc.image_path LIKE 'stream:%' THEN 'streaming'
                    WHEN sc.source = 'photo' THEN 'photo'
                    WHEN sc.source = 'manual' THEN 'manual'
@@ -1131,11 +1152,11 @@ def get_dbr_table(
                    WHEN sc.score > 0 THEN 'streaming'
                    ELSE 'manual'
                END AS source,
-               sc.true_lamp, sc.score, sc.score_rate, sc.dj_level, sc.image_path, sc.played_at, sc.battle_type
+               sc.true_lamp, sc.lamp_has_ascr, sc.lamp_score_id, sc.score_true_lamp, sc.score, sc.score_rate, sc.dj_level, sc.image_path, sc.played_at, sc.battle_type
         FROM dbr_difficulty d
         JOIN charts c ON d.chart_id = c.id
         JOIN songs s ON c.song_key = s.key
-        LEFT JOIN scores sc ON c.song_key = sc.song_key AND c.difficulty = sc.difficulty AND sc.battle_type = 'DBR' AND sc.user_id = ?
+        LEFT JOIN scores_normal_view sc ON c.song_key = sc.song_key AND c.difficulty = sc.difficulty AND sc.battle_type = 'DBR' AND sc.user_id = ?
         WHERE COALESCE(c.availability, '') != 'HIDDEN'
         ORDER BY d.tier_order ASC, c.level DESC, s.full_title ASC
     """
@@ -1270,7 +1291,10 @@ def get_dbr_table(
             "has_image": bool(row["image_path"] and not (row["image_path"] or "").startswith("stream:")),
             "is_manual": bool(c_lamp != "NO_PLAY" and row["source"] == "manual" and not row["score"]),
             "played_at": row["played_at"],
-            "battle_type": row["battle_type"]
+            "battle_type": row["battle_type"],
+            "lamp_has_ascr": row["lamp_has_ascr"],
+            "lamp_score_id": row["lamp_score_id"],
+            "score_true_lamp": row["score_true_lamp"]
         }
         tier_obj["all_charts"].append(chart_item)
 
@@ -1386,41 +1410,20 @@ def save_quick_lamp_record(req: QuickLampRequest, default_mirror: str = "OFF/MIR
     lamp = canonical_lamp(req.lamp)
     user_id = req.user_id or 1
 
-    if lamp == "NO_PLAY":
-        cur.execute("""
-            DELETE FROM scores
-            WHERE song_key = ? AND difficulty = ? AND battle_type = ? AND user_id = ?
-        """, (req.song_key, req.difficulty, req.battle_type, user_id))
-        conn.commit()
-        conn.close()
-        return {"success": True, "lamp": "NO_PLAY"}
-
-    cur.execute("""
-        SELECT id, score, dj_level, image_path FROM scores
-        WHERE song_key = ? AND style = 'DP' AND difficulty = ? AND battle_type = ? AND user_id = ?
-    """, (req.song_key, req.difficulty, req.battle_type, user_id))
-    existing = cur.fetchone()
-
-    if existing:
-        # 手动点灯仅更新灯种，保留原有的照片成绩与明细
-        cur.execute("""
-            UPDATE scores SET
-                true_lamp = ?, clear_lamp = ?, displayed_lamp = ?,
-                played_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-        """, (lamp, lamp, lamp, existing["id"]))
+    cur.execute("BEGIN IMMEDIATE")
+    cur.execute("""SELECT id FROM scores WHERE song_key=? AND style='DP'
+                   AND difficulty=? AND battle_type=? AND user_id=? AND lamp_reason=? AND source='manual' AND score IS NULL""",
+                (req.song_key,req.difficulty,req.battle_type,user_id,MANUAL_OVERRIDE))
+    manual=cur.fetchone()
+    if manual:
+        cur.execute("""UPDATE scores SET true_lamp=?,clear_lamp=?,displayed_lamp=?,played_at=CURRENT_TIMESTAMP
+                       WHERE id=?""",(lamp,lamp,lamp,manual["id"]))
     else:
-        # 新增手动点灯记录：纯点灯，分数严格置空（NULL），与照片记录区分
-        cur.execute("""
-            INSERT INTO scores (
-                song_key, style, difficulty, battle_type, mirror_type, mirror_desc,
-                has_ascr, displayed_lamp, true_lamp, clear_lamp, score, score_rate,
-                dj_level, image_path, played_at, user_id, source
-            ) VALUES (?, 'DP', ?, ?, ?, ?, 1, ?, ?, ?, NULL, NULL, NULL, NULL, CURRENT_TIMESTAMP, ?, 'manual')
-        """, (
-            req.song_key, req.difficulty, req.battle_type, default_mirror, default_desc,
-            lamp, lamp, lamp, user_id
-        ))
+        cur.execute("""INSERT INTO scores (song_key,style,difficulty,battle_type,mirror_type,mirror_desc,
+                     has_ascr,displayed_lamp,true_lamp,clear_lamp,lamp_reason,score,user_id,source)
+                     VALUES (?, 'DP', ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?, 'manual')""",
+                    (req.song_key,req.difficulty,req.battle_type,default_mirror,default_desc,
+                     lamp,lamp,lamp,MANUAL_OVERRIDE,user_id))
     conn.commit()
     conn.close()
     return {"success": True, "lamp": lamp}
@@ -1470,7 +1473,7 @@ def get_dbm_table(
                s.title AS base_title,
                s.subtitle,
                COALESCE(NULLIF(s.full_title, ''), s.title) AS song_title,
-               CASE 
+               CASE
                    WHEN sc.source = 'streaming' OR sc.image_path LIKE 'stream:%' THEN 'streaming'
                    WHEN sc.source = 'photo' THEN 'photo'
                    WHEN sc.source = 'manual' THEN 'manual'
@@ -1478,11 +1481,11 @@ def get_dbm_table(
                    WHEN sc.score > 0 THEN 'streaming'
                    ELSE 'manual'
                END AS source,
-               sc.true_lamp, sc.score, sc.score_rate, sc.dj_level, sc.image_path, sc.played_at, sc.battle_type
+               sc.true_lamp, sc.lamp_has_ascr, sc.lamp_score_id, sc.score_true_lamp, sc.score, sc.score_rate, sc.dj_level, sc.image_path, sc.played_at, sc.battle_type
         FROM dbm_difficulty d
         JOIN charts c ON d.chart_id = c.id
         JOIN songs s ON c.song_key = s.key
-        LEFT JOIN scores sc ON c.song_key = sc.song_key AND c.difficulty = sc.difficulty AND sc.battle_type = 'DBM' AND sc.user_id = ?
+        LEFT JOIN scores_normal_view sc ON c.song_key = sc.song_key AND c.difficulty = sc.difficulty AND sc.battle_type = 'DBM' AND sc.user_id = ?
         {where_sql}
         ORDER BY
             CASE WHEN d.table_name LIKE '%10%' THEN 1
@@ -1608,7 +1611,10 @@ def get_dbm_table(
             "has_image": bool(row["image_path"] and not (row["image_path"] or "").startswith("stream:")),
             "is_manual": bool(c_lamp != "NO_PLAY" and row["source"] == "manual" and not row["score"]),
             "played_at": row["played_at"],
-            "battle_type": row["battle_type"]
+            "battle_type": row["battle_type"],
+            "lamp_has_ascr": row["lamp_has_ascr"],
+            "lamp_score_id": row["lamp_score_id"],
+            "score_true_lamp": row["score_true_lamp"]
         }
         g_obj["all_charts"].append(chart_item)
 
@@ -2152,7 +2158,7 @@ def _run_background_video_scan(task_id: str, req: VideoScanRequest):
         if req.auto_save and results:
             from core_engine.score_upsert import save_scores_batch
             saved_count = save_scores_batch(DB_PATH, results, user_id=req.user_id or "MAIN")
-        
+
         video_scan_tasks[task_id].update({
             "status": "completed",
             "percent": 100,
@@ -2172,7 +2178,7 @@ def _run_background_video_scan(task_id: str, req: VideoScanRequest):
 def start_video_scan(req: VideoScanRequest):
     if not req.url or not req.start_time or not req.end_time:
         raise HTTPException(status_code=400, detail="Missing url, start_time or end_time")
-    
+
     task_id = str(uuid.uuid4())
     video_scan_tasks[task_id] = {
         "status": "starting",

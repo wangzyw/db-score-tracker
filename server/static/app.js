@@ -841,9 +841,13 @@ function renderScores(scores) {
   tbody.innerHTML = scores.map(s => {
     const lampClass = getLampBadgeClass(s.true_lamp || s.clear_lamp);
     const dateStr = s.played_at ? s.played_at.slice(0, 16).replace("T", " ") : "-";
-    const ascrTag = s.has_ascr
-      ? `<span class="badge equiv-ascr-badge" style="background: rgba(187, 134, 252, 0.2); color: #bb86fc;">免盘开启</span>`
-      : `<span class="badge equiv-ascr-badge" style="background: rgba(0, 230, 118, 0.2); color: #00e676;">无免盘</span>`;
+    const ascrName = value => value === 1 || value === true ? "免盘开启" :
+      value === 0 || value === false ? "无免盘" : "免盘状态未知";
+    const splitLamp = Number.isInteger(s.lamp_score_id) && s.lamp_score_id !== s.id;
+    const value = s.has_ascr;
+    const color = value == null ? "var(--text-muted)" : value ? "#bb86fc" : "#00e676";
+    const ascrTag = `<span class="badge equiv-ascr-badge" style="color:${color};">${splitLamp ? "EX: " : ""}${ascrName(value)}</span>`;
+    const lampSource = splitLamp ? `<span class="badge equiv-ascr-badge" title="最佳灯与最高 EX 来自不同记录">灯: ${ascrName(s.lamp_has_ascr)}</span>` : "";
 
     const battleBadgeColor = s.battle_type === "DBM" ? "#ffd700" : (s.battle_type === "DP" ? "#ff79c6" : "#00e5ff");
     const battleBadgeText = s.battle_type === "DP" ? "普通 DP" : (s.battle_type || "DBM");
@@ -940,6 +944,7 @@ function renderScores(scores) {
           <div class="equiv-lamp-cell">
             <span class="badge-lamp ${lampClass}">${escapeHtml(s.true_lamp || s.clear_lamp)}</span>
             ${ascrTag}
+            ${lampSource}
           </div>
         </td>
         <td class="score-dj-col">${djDisplay}</td>
@@ -955,7 +960,7 @@ function renderScores(scores) {
           </div>
         </td>
         ${editable ? `<td class="score-action-col">
-          <button class="btn-secondary" style="padding: 0.25rem 0.55rem; font-size: 0.8rem; color: #ff5252;" onclick="deleteScore(${s.id})">删除</button>
+          <button class="btn-secondary" style="padding: 0.25rem 0.55rem; font-size: 0.8rem; color: #ff5252;" onclick="deleteScore(${s.id},${(s.partition_count||0)>1})">删除</button>
         </td>` : ""}
       </tr>
     `;
@@ -974,9 +979,9 @@ function getLampBadgeClass(lamp) {
   return "lamp-clear";
 }
 
-async function deleteScore(id) {
+async function deleteScore(id, split = false) {
   if (!canEditCurrentProfile()) return;
-  if (!confirm("确定删除此条 Battle 成绩记录吗？")) return;
+  if (!confirm(split ? "删除这条最高 EX 所属记录？同谱面的其他 A-SCR 状态会保留。" : "确定删除此条 Battle 成绩记录吗？")) return;
   try {
     await fetch(`/api/scores/${id}`, { method: "DELETE" });
     loadScores();

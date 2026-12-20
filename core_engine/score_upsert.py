@@ -1,7 +1,7 @@
 """
 Unified best-score upsert logic for IIDX Battle (DBR/DBM) scores.
 
-Rules per (user_id, song_key, style, difficulty, battle_type):
+Rules per (user_id, song_key, style, difficulty, battle_type, has_ascr):
 1. One canonical record per chart + battle_type + user_id (no duplicate rows).
 2. EX score & judge details (score, score_rate, dj_level, pgreat, great, good,
    bad, poor, fast, slow, combo_break, miss_count) always belong to the play
@@ -17,6 +17,7 @@ Rules per (user_id, song_key, style, difficulty, battle_type):
 
 import sqlite3
 from typing import Any, Dict, Optional
+from core_engine.score_projection import MANUAL_OVERRIDE
 
 
 def lamp_rank(lamp: Optional[str]) -> int:
@@ -76,6 +77,13 @@ def upsert_best_score(cur: sqlite3.Cursor, data: Dict[str, Any]) -> int:
     difficulty = _normalize_difficulty(data.get("difficulty"))
     battle_type = data.get("battle_type") or "DBR"
 
+    value=data.get("has_ascr")
+    ascr=int(value) if type(value) in (bool,int) and value in (0,1) else None
+    # Serialize selection and upsert, including the first insert, without imposing
+    # a new historical uniqueness index on existing rows.
+    if not cur.connection.in_transaction:
+        cur.execute("BEGIN IMMEDIATE")
+
     new_ex = data.get("score")
     if new_ex is None:
         new_ex = data.get("ex_score")
@@ -84,7 +92,15 @@ def upsert_best_score(cur: sqlite3.Cursor, data: Dict[str, Any]) -> int:
     new_true_lamp = data.get("true_lamp") or data.get("clear_lamp") or "FAILED"
     new_disp_lamp = data.get("displayed_lamp") or new_true_lamp
     new_lamp_reason = data.get("lamp_reason")
+    if new_lamp_reason==MANUAL_OVERRIDE: new_lamp_reason=None
     new_mc = _compute_miss_count(data)
+    # A new score supersedes a prior ordinary clear/unplay override only when its
+    # lamp is stronger, matching old upsert behavior. Never remove a real row.
+    cur.execute("""SELECT id,true_lamp FROM scores WHERE user_id=? AND song_key=? AND style=?
+                      AND difficulty=? AND battle_type=? AND lamp_reason=? AND source='manual' AND score IS NULL""",
+                (user_id,song_key,style,difficulty,battle_type,MANUAL_OVERRIDE))
+    stale=[r[0] for r in cur.fetchall() if lamp_rank(r[1]) < lamp_rank(new_true_lamp)]
+    for rid in stale:cur.execute("DELETE FROM scores WHERE id=?", (rid,))
 
     cur.execute(
         """
@@ -95,10 +111,11 @@ def upsert_best_score(cur: sqlite3.Cursor, data: Dict[str, Any]) -> int:
                image_path, source, played_at
         FROM scores
         WHERE user_id = ? AND song_key = ? AND style = ? AND difficulty = ? AND battle_type = ?
+          AND has_ascr IS ? AND NOT (COALESCE(lamp_reason,'') = ? AND COALESCE(source,'')='manual' AND score IS NULL)
         ORDER BY COALESCE(score, 0) DESC, id DESC
         LIMIT 1
         """,
-        (user_id, song_key, style, difficulty, battle_type),
+        (user_id, song_key, style, difficulty, battle_type, ascr, MANUAL_OVERRIDE),
     )
     row = cur.fetchone()
 
@@ -122,7 +139,7 @@ def upsert_best_score(cur: sqlite3.Cursor, data: Dict[str, Any]) -> int:
                 (
                     song_key, style, difficulty, battle_type,
                     data.get("mirror_type"), data.get("mirror_desc"),
-                    1 if data.get("has_ascr", True) else 0,
+                    ascr,
                     new_disp_lamp, new_true_lamp, new_true_lamp, new_lamp_reason,
                     data.get("dj_level"), new_ex if new_ex is not None else None, data.get("score_rate"),
                     new_mc, data.get("pgreat"), data.get("great"), data.get("good"),
@@ -149,7 +166,7 @@ def upsert_best_score(cur: sqlite3.Cursor, data: Dict[str, Any]) -> int:
                 (
                     song_key, style, difficulty, battle_type,
                     data.get("mirror_type"), data.get("mirror_desc"),
-                    1 if data.get("has_ascr", True) else 0,
+                    ascr,
                     new_disp_lamp, new_true_lamp, new_true_lamp, new_lamp_reason,
                     data.get("dj_level"), new_ex if new_ex is not None else None, data.get("score_rate"),
                     new_mc, data.get("pgreat"), data.get("great"), data.get("good"),
@@ -199,7 +216,7 @@ def upsert_best_score(cur: sqlite3.Cursor, data: Dict[str, Any]) -> int:
         out_mc = new_mc
         out_mtype = data.get("mirror_type") or old_mtype
         out_mdesc = data.get("mirror_desc") or old_mdesc
-        out_ascr = (1 if data.get("has_ascr") else 0) if data.get("has_ascr") is not None else old_ascr
+        out_ascr = ascr
         out_opts = data.get("play_options") or old_opts
         out_img = data.get("image_path") or old_img
         out_src = data.get("source") or old_src
@@ -222,7 +239,7 @@ def upsert_best_score(cur: sqlite3.Cursor, data: Dict[str, Any]) -> int:
             out_mc = (out_bd or 0) + (out_pr or 0)
         out_mtype = old_mtype or data.get("mirror_type")
         out_mdesc = old_mdesc or data.get("mirror_desc")
-        out_ascr = old_ascr if old_ascr is not None else (1 if data.get("has_ascr", True) else 0)
+        out_ascr = old_ascr if old_ascr is not None else (ascr)
         out_opts = old_opts or data.get("play_options")
         out_img = old_img or data.get("image_path")
         out_src = old_src or data.get("source")
@@ -316,7 +333,7 @@ def save_scores_batch(db_path: str, results: list, user_id: Any = 1) -> int:
             "battle_type": r.get("battle_type", "DBR"),
             "mirror_type": r.get("mirror_type", "RAN/RAN"),
             "mirror_desc": r.get("mirror_desc", "随机 (DBR: 1P/2P RAN)"),
-            "has_ascr": bool(r.get("has_ascr")),
+            "has_ascr": None, # legacy VOD scan has no reliable negative A-SCR proof
             "displayed_lamp": r.get("displayed_lamp", true_lamp),
             "true_lamp": true_lamp,
             "clear_lamp": true_lamp,
@@ -341,4 +358,3 @@ def save_scores_batch(db_path: str, results: list, user_id: Any = 1) -> int:
     conn.commit()
     conn.close()
     return saved
-

@@ -1,0 +1,1201 @@
+{
+  "schema": 1,
+  "charts": [
+    {
+      "title": "AIR RAID FROM THA UNDAGROUND",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "N",
+      "music_id": 1701,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 17,
+      "version_name": "SIRIUS"
+    },
+    {
+      "title": "ALFARSHEAR 双神威に廻る夢",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "music_id": 1301,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 13,
+      "version_name": "DistorteD"
+    },
+    {
+      "title": "AO-1",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "N",
+      "music_id": 23037,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 23,
+      "version_name": "copula"
+    },
+    {
+      "title": "avant-guerre",
+      "level": 7,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 1504,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 15,
+      "version_name": "DJ TROOPERS"
+    },
+    {
+      "title": "being torn the sky",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 1708,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 17,
+      "version_name": "SIRIUS"
+    },
+    {
+      "title": "Beyond The Seven",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 24054,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 24,
+      "version_name": "SINOBUZ"
+    },
+    {
+      "title": "CONCEPTUAL",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "music_id": 2040,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 20,
+      "version_name": "tricoro"
+    },
+    {
+      "title": "DEATH†ZIGOQ～怒りの高速爆走野郎～",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "N",
+      "music_id": 2555,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 25,
+      "version_name": "CANNON BALLERS"
+    },
+    {
+      "title": "DIAMOND CROSSING",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "N",
+      "music_id": 23000,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 23,
+      "version_name": "copula"
+    },
+    {
+      "title": "DRUNK MONKY",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "N",
+      "music_id": 26083,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 26,
+      "version_name": "Rootage"
+    },
+    {
+      "title": "Dynamite",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "N",
+      "music_id": 23027,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 23,
+      "version_name": "copula"
+    },
+    {
+      "title": "Explorer feat. ぷにぷに電機",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 28066,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 28,
+      "version_name": "BISTROVER"
+    },
+    {
+      "title": "Flip Flap",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 1961,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 19,
+      "version_name": "Lincle"
+    },
+    {
+      "title": "GOBBLE",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 23066,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 23,
+      "version_name": "copula"
+    },
+    {
+      "title": "GRADIUSIC CYBER",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "A",
+      "music_id": 24,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 1,
+      "version_name": "1st Style / Substream"
+    },
+    {
+      "title": "HAPPY☆ANGEL",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "music_id": 1216,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 12,
+      "version_name": "HAPPY SKY"
+    },
+    {
+      "title": "Heavenly Sun(IIDX VERSION)",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 1322,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 13,
+      "version_name": "DistorteD"
+    },
+    {
+      "title": "I FIGHT ME",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 1824,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 18,
+      "version_name": "Resort Anthem"
+    },
+    {
+      "title": "Jam & Marmalade",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 422,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 4,
+      "version_name": "4th Style"
+    },
+    {
+      "title": "Let me be your cure",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 26071,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 26,
+      "version_name": "Rootage"
+    },
+    {
+      "title": "Light Shine",
+      "level": 7,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 1734,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 17,
+      "version_name": "SIRIUS"
+    },
+    {
+      "title": "Macho Gang",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "music_id": 110,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 1,
+      "version_name": "1st Style / Substream"
+    },
+    {
+      "title": "Mare Nectaris",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "N",
+      "music_id": 24010,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 24,
+      "version_name": "SINOBUZ"
+    },
+    {
+      "title": "Mel",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 27075,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 27,
+      "version_name": "HEROIC VERSE"
+    },
+    {
+      "title": "mind the gap",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "music_id": 1262,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 12,
+      "version_name": "HAPPY SKY"
+    },
+    {
+      "title": "Papilio ulysses",
+      "level": 7,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "chart": "N",
+      "music_id": 25019,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 25,
+      "version_name": "CANNON BALLERS"
+    },
+    {
+      "title": "POSSESSION",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "N",
+      "music_id": 23074,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 23,
+      "version_name": "copula"
+    },
+    {
+      "title": "PROMISE FOR LIFE",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "music_id": 1531,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 15,
+      "version_name": "DJ TROOPERS"
+    },
+    {
+      "title": "ROCK女 feat. 大山愛未, Ken",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "N",
+      "music_id": 26049,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 26,
+      "version_name": "Rootage"
+    },
+    {
+      "title": "S-Bahn",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 28018,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 28,
+      "version_name": "BISTROVER"
+    },
+    {
+      "title": "Saturn",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "N",
+      "music_id": 3982,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 20,
+      "version_name": "tricoro"
+    },
+    {
+      "title": "SNOW",
+      "level": 7,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 948,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 9,
+      "version_name": "9th Style"
+    },
+    {
+      "title": "THE CUBE",
+      "level": 7,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "chart": "A",
+      "music_id": 530,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 5,
+      "version_name": "5th Style"
+    },
+    {
+      "title": "the trigger of innocence",
+      "level": 7,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 1549,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 15,
+      "version_name": "DJ TROOPERS"
+    },
+    {
+      "title": "WISE UP!",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "music_id": 1855,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 18,
+      "version_name": "Resort Anthem"
+    },
+    {
+      "title": "2hot2eat",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "music_id": 1401,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 14,
+      "version_name": "GOLD"
+    },
+    {
+      "title": "532nm",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "music_id": 1959,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 19,
+      "version_name": "Lincle"
+    },
+    {
+      "title": "オレはビートマニア！お前は何マニア？",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "N",
+      "music_id": 1251,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 12,
+      "version_name": "HAPPY SKY"
+    },
+    {
+      "title": "共鳴遊戯の華",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "N",
+      "music_id": 2264,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 22,
+      "version_name": "PENDUAL"
+    },
+    {
+      "title": "灼熱Beach Side Bunny",
+      "level": 7,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "N",
+      "music_id": 1863,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 18,
+      "version_name": "Resort Anthem"
+    },
+    {
+      "title": "0.59",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "A",
+      "music_id": 201,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 2,
+      "version_name": "2nd Style"
+    },
+    {
+      "title": "-65℃",
+      "level": 7,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "N",
+      "music_id": 28011,
+      "evidence": "IIDX.DOG canonical SP chart used for Battle/DBM",
+      "version": 28,
+      "version_name": "BISTROVER"
+    },
+    {
+      "title": "BRAVE OUT",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 2172,
+      "version": 21,
+      "version_name": "SPADA"
+    },
+    {
+      "title": "Critical Crystal",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 21007,
+      "version": 21,
+      "version_name": "SPADA"
+    },
+    {
+      "title": "CROSSROAD",
+      "level": 8,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 1409,
+      "version": 14,
+      "version_name": "GOLD"
+    },
+    {
+      "title": "foreplay",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 716,
+      "version": 7,
+      "version_name": "7th Style"
+    },
+    {
+      "title": "Harmony and Lovely",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 1321,
+      "version": 13,
+      "version_name": "DistorteD"
+    },
+    {
+      "title": "I'm so Happy",
+      "level": 8,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 1916,
+      "version": 19,
+      "version_name": "Lincle"
+    },
+    {
+      "title": "into the battlefield",
+      "level": 8,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 2171,
+      "version": 21,
+      "version_name": "SPADA"
+    },
+    {
+      "title": "LETHEBOLG～双神威に斬り咲けり～",
+      "level": 8,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 1958,
+      "version": 19,
+      "version_name": "Lincle"
+    },
+    {
+      "title": "NPC World",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 21025,
+      "version": 21,
+      "version_name": "SPADA"
+    },
+    {
+      "title": "O/D*20",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 25026,
+      "version": 25,
+      "version_name": "CANNON BALLERS"
+    },
+    {
+      "title": "PLASMA",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 1229,
+      "version": 12,
+      "version_name": "HAPPY SKY"
+    },
+    {
+      "title": "Playball",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "A",
+      "evidence": "Provided Textage chart key",
+      "music_id": 28101,
+      "version": 28,
+      "version_name": "BISTROVER"
+    },
+    {
+      "title": "Presto",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 321,
+      "version": 3,
+      "version_name": "3rd Style"
+    },
+    {
+      "title": "Presto",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "A",
+      "evidence": "Provided Textage chart key",
+      "music_id": 321,
+      "version": 3,
+      "version_name": "3rd Style"
+    },
+    {
+      "title": "R5",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 322,
+      "version": 3,
+      "version_name": "3rd Style"
+    },
+    {
+      "title": "Shining World",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 2025,
+      "version": 20,
+      "version_name": "tricoro"
+    },
+    {
+      "title": "Snow Goose",
+      "level": 8,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 1932,
+      "version": 19,
+      "version_name": "Lincle"
+    },
+    {
+      "title": "Super Duper Racers",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 23087,
+      "version": 23,
+      "version_name": "copula"
+    },
+    {
+      "title": "sync",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 527,
+      "version": 5,
+      "version_name": "5th Style"
+    },
+    {
+      "title": "Why did you go away",
+      "level": 8,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 1346,
+      "version": 13,
+      "version_name": "DistorteD"
+    },
+    {
+      "title": "Wolf 1061",
+      "level": 8,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 26077,
+      "version": 26,
+      "version_name": "Rootage"
+    },
+    {
+      "title": "零-ZERO-",
+      "level": 8,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 1462,
+      "version": 14,
+      "version_name": "GOLD"
+    },
+    {
+      "title": "華爛漫-Flowers-",
+      "level": 8,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "evidence": "Provided Textage chart key",
+      "music_id": 1557,
+      "version": 15,
+      "version_name": "DJ TROOPERS"
+    },
+    {
+      "title": "Abraxas",
+      "level": 9,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 25018,
+      "version": 25,
+      "version_name": "CANNON BALLERS"
+    },
+    {
+      "title": "Acid Pumper",
+      "level": 9,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 23057,
+      "version": 23,
+      "version_name": "copula"
+    },
+    {
+      "title": "CaptivAte2～覚醒～",
+      "level": 9,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1609,
+      "version": 16,
+      "version_name": "EMPRESS"
+    },
+    {
+      "title": "DUE TOMORROW",
+      "level": 9,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1317,
+      "version": 13,
+      "version_name": "DistorteD"
+    },
+    {
+      "title": "EDEN",
+      "level": 9,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1209,
+      "version": 12,
+      "version_name": "HAPPY SKY"
+    },
+    {
+      "title": "era(nostalmix)",
+      "level": 9,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "chart": "A",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 310,
+      "version": 3,
+      "version_name": "3rd Style"
+    },
+    {
+      "title": "From Time To Time",
+      "level": 9,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 25071,
+      "version": 25,
+      "version_name": "CANNON BALLERS"
+    },
+    {
+      "title": "LAX5 feat.Ryota Yoshinari",
+      "level": 9,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1919,
+      "version": 19,
+      "version_name": "Lincle"
+    },
+    {
+      "title": "NEBULA GRASPER",
+      "level": 9,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1157,
+      "version": 11,
+      "version_name": "IIDX RED"
+    },
+    {
+      "title": "OTOKOZAKA",
+      "level": 9,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 28085,
+      "version": 28,
+      "version_name": "BISTROVER"
+    },
+    {
+      "title": "Rise'n Beauty",
+      "level": 9,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1046,
+      "version": 10,
+      "version_name": "10th Style"
+    },
+    {
+      "title": "Shining World",
+      "level": 9,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "A",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 2025,
+      "version": 20,
+      "version_name": "tricoro"
+    },
+    {
+      "title": "switch(DAISUKE ASAKURA ex.TЁЯRA)",
+      "level": 9,
+      "mirror_sides": [
+        "1P"
+      ],
+      "version": 15,
+      "version_name": "DJ TROOPERS"
+    },
+    {
+      "title": "symbolic",
+      "level": 9,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 844,
+      "version": 8,
+      "version_name": "8th Style"
+    },
+    {
+      "title": "The Least 100sec",
+      "level": 9,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 3996,
+      "version": 22,
+      "version_name": "PENDUAL"
+    },
+    {
+      "title": "the trigger of innocence",
+      "level": 9,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "chart": "A",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1549,
+      "version": 15,
+      "version_name": "DJ TROOPERS"
+    },
+    {
+      "title": "405nm(Ryu☆mix)",
+      "level": 9,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 20036,
+      "version": 20,
+      "version_name": "tricoro"
+    },
+    {
+      "title": "エコ爺",
+      "level": 9,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "A",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1554,
+      "version": 15,
+      "version_name": "DJ TROOPERS"
+    },
+    {
+      "title": "魔法のかくれんぼ",
+      "level": 9,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 28043,
+      "version": 28,
+      "version_name": "BISTROVER"
+    },
+    {
+      "title": "avant-guerre",
+      "level": 10,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "chart": "A",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1504,
+      "version": 15,
+      "version_name": "DJ TROOPERS"
+    },
+    {
+      "title": "シュレーディンガーの猫",
+      "level": 10,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "version": 20,
+      "version_name": "tricoro"
+    },
+    {
+      "title": "ピアノ独奏無言歌 \"灰燼\"",
+      "level": 10,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 29017,
+      "version": 29,
+      "version_name": "CastHour"
+    },
+    {
+      "title": "ワルツ第17番 ト短調\"大犬のワルツ\"",
+      "level": 10,
+      "mirror_sides": [
+        "1P",
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1766,
+      "version": 17,
+      "version_name": "SIRIUS"
+    },
+    {
+      "title": "bass 2 bass",
+      "level": 10,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "A",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1705,
+      "version": 17,
+      "version_name": "SIRIUS"
+    },
+    {
+      "title": "From Time To Time",
+      "level": 10,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "A",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 25071,
+      "version": 25,
+      "version_name": "CANNON BALLERS"
+    },
+    {
+      "title": "Heavenly Sun(IIDX VERSION)",
+      "level": 10,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "A",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1322,
+      "version": 13,
+      "version_name": "DistorteD"
+    },
+    {
+      "title": "NEBULA GRASPER",
+      "level": 10,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "A",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1157,
+      "version": 11,
+      "version_name": "IIDX RED"
+    },
+    {
+      "title": "sync",
+      "level": 10,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "A",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 527,
+      "version": 5,
+      "version_name": "5th Style"
+    },
+    {
+      "title": "The Hope of Tomorrow",
+      "level": 10,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "A",
+      "music_id": 1148,
+      "evidence": "User confirmed; IIDX.DOG canonical DBM table",
+      "version": 11,
+      "version_name": "IIDX RED"
+    },
+    {
+      "title": "Verflucht",
+      "level": 10,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "H",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 21050,
+      "version": 21,
+      "version_name": "SPADA"
+    },
+    {
+      "title": "BOOM BOOM DISCO NIGHT",
+      "level": 10,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "A",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1307,
+      "version": 13,
+      "version_name": "DistorteD"
+    },
+    {
+      "title": "華爛漫 -Flowers-",
+      "level": 10,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "A",
+      "evidence": "IIDX.DOG canonical DBM table",
+      "music_id": 1557,
+      "version": 15,
+      "version_name": "DJ TROOPERS"
+    },
+    {
+      "title": "Harmony and Lovely",
+      "level": 11,
+      "mirror_sides": [
+        "2P"
+      ],
+      "chart": "A",
+      "music_id": 1321,
+      "evidence": "IIDX.DOG canonical song catalog, unique SP and DP ☆11 chart",
+      "version": 13,
+      "version_name": "DistorteD"
+    },
+    {
+      "title": "Snow Goose",
+      "level": 11,
+      "mirror_sides": [
+        "1P"
+      ],
+      "chart": "A",
+      "music_id": 1932,
+      "evidence": "IIDX.DOG canonical song catalog, unique SP and DP ☆11 chart",
+      "version": 19,
+      "version_name": "Lincle"
+    }
+  ]
+}
