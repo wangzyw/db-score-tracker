@@ -1016,78 +1016,76 @@ async function deleteScore(id, split = false) {
 // High-efficiency client-side image compression:
 // Reduces multi-megabyte photos taken by mobile cameras down to ~150-250KB before upload/local OCR,
 // preventing massive network latency over tunnels and lowering browser memory usage.
+async function storedPhotoDimensions(source) {
+  // Read container dimensions without decoding another full bitmap if a
+  // small image already fits. JPEG orientation doesn't change maxSide.
+  const v=new Uint8Array(await source.slice(0,131072).arrayBuffer());
+  if(v.length>=24&&v[0]===0x89&&v[1]===0x50&&v[2]===0x4e&&v[3]===0x47&&
+     v[12]===0x49&&v[13]===0x48&&v[14]===0x44&&v[15]===0x52){
+    const h=new DataView(v.buffer,v.byteOffset,v.byteLength);
+    return [h.getUint32(16),h.getUint32(20)];
+  }
+  if(v.length<4||v[0]!==0xff||v[1]!==0xd8)return null;
+  for(let p=2;p+8<v.length;){
+    if(v[p++]!==0xff)return null;
+    while(v[p]===0xff)p++;
+    const marker=v[p++];
+    if(marker===0xda||marker===0xd9)return null;
+    if(marker===0x01||(marker>=0xd0&&marker<=0xd7))continue;
+    const len=v[p]*256+v[p+1];
+    if(len<2||p+len>v.length)return null;
+    if(marker>=0xc0&&marker<=0xcf&&![0xc4,0xc8,0xcc].includes(marker)&&len>=7)
+      return [v[p+5]*256+v[p+6],v[p+3]*256+v[p+4]];
+    p+=len;
+  }
+  return null;
+}
+
 async function compressImageForUpload(fileOrBlob, maxDimension = 1440, quality = 0.85) {
   if (!fileOrBlob) return fileOrBlob;
+  let drawable=null,url=null,canvas=null;
   try {
-    let sourceWidth = 0;
-    let sourceHeight = 0;
-    let drawable = null;
-
+    if(fileOrBlob.size>0&&fileOrBlob.size<500*1024){
+      const dimensions=await storedPhotoDimensions(fileOrBlob).catch(()=>null);
+      if(dimensions?.every(n=>n>0&&n<=maxDimension))return fileOrBlob;
+    }
     if (typeof createImageBitmap === "function") {
       try {
-        drawable = await createImageBitmap(fileOrBlob, { imageOrientation: "from-image" });
-        sourceWidth = drawable.width;
-        sourceHeight = drawable.height;
-      } catch (_) {
-        drawable = null;
-      }
+        drawable=await createImageBitmap(fileOrBlob,{imageOrientation:"from-image"});
+      } catch (_) {}
     }
-
-    if (!drawable) {
-      drawable = await new Promise((resolve, reject) => {
-        const img = new Image();
-        const url = URL.createObjectURL(fileOrBlob);
-        img.onload = () => {
-          URL.revokeObjectURL(url);
-          resolve(img);
-        };
-        img.onerror = (e) => {
-          URL.revokeObjectURL(url);
-          reject(e);
-        };
-        img.src = url;
+    if(!drawable){
+      url=URL.createObjectURL(fileOrBlob);
+      drawable=await new Promise((resolve,reject)=>{
+        const img=new Image();
+        img.onload=()=>resolve(img);
+        img.onerror=()=>reject(new Error("图片解码失败"));
+        img.src=url;
       });
-      sourceWidth = drawable.naturalWidth || drawable.width;
-      sourceHeight = drawable.naturalHeight || drawable.height;
     }
-
-    if (!sourceWidth || !sourceHeight) return fileOrBlob;
-
-    const maxSide = Math.max(sourceWidth, sourceHeight);
-    if (maxSide <= maxDimension && fileOrBlob.size && fileOrBlob.size < 500 * 1024) {
-      if (typeof drawable.close === "function") drawable.close();
-      return fileOrBlob;
-    }
-
-    const scale = maxSide > maxDimension ? maxDimension / maxSide : 1.0;
-    const targetW = Math.max(1, Math.round(sourceWidth * scale));
-    const targetH = Math.max(1, Math.round(sourceHeight * scale));
-
-    const canvas = document.createElement("canvas");
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) {
-      if (typeof drawable.close === "function") drawable.close();
-      return fileOrBlob;
-    }
-
-    ctx.drawImage(drawable, 0, 0, targetW, targetH);
-    if (typeof drawable.close === "function") {
-      drawable.close();
-    }
-
-    const compressedBlob = await new Promise((resolve) => {
-      canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
-    });
-
-    if (compressedBlob && (compressedBlob.size < (fileOrBlob.size || Infinity) || maxSide > maxDimension)) {
-      return compressedBlob;
-    }
-    return fileOrBlob;
-  } catch (err) {
-    console.warn("Client compression fallback:", err);
-    return fileOrBlob;
+    const sourceWidth=drawable.naturalWidth||drawable.width, sourceHeight=drawable.naturalHeight||drawable.height;
+    if(!sourceWidth||!sourceHeight)return fileOrBlob;
+    const maxSide=Math.max(sourceWidth,sourceHeight);
+    if(maxSide<=maxDimension&&fileOrBlob.size&&fileOrBlob.size<500*1024)return fileOrBlob;
+    const scale=maxSide>maxDimension?maxDimension/maxSide:1;
+    const targetW=Math.max(1,Math.round(sourceWidth*scale)), targetH=Math.max(1,Math.round(sourceHeight*scale));
+    canvas=document.createElement("canvas");
+    canvas.width=targetW;canvas.height=targetH;
+    const ctx=canvas.getContext("2d",{willReadFrequently:true});
+    if(!ctx)return fileOrBlob;
+    ctx.drawImage(drawable,0,0,targetW,targetH);
+    drawable.close?.();
+    drawable=null;
+    if(url){URL.revokeObjectURL(url);url=null;}
+    const compressed=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",quality));
+    return compressed&&(compressed.size<(fileOrBlob.size||Infinity)||maxSide>maxDimension)?compressed:fileOrBlob;
+  } catch(e) {
+    console.warn("Client compression fallback:",e);
+    return fileOrBlob; // OCR can try a different decoder, not repeat the same recognition.
+  } finally {
+    drawable?.close?.();
+    if(url)URL.revokeObjectURL(url);
+    if(canvas){canvas.width=0;canvas.height=0;}
   }
 }
 
@@ -2667,8 +2665,17 @@ async function handleImageUpload(file) {
   const previewImg = document.getElementById("preview-img");
   const previewWrapper = document.getElementById("preview-wrapper");
   if (previewImg.dataset.objectUrl) URL.revokeObjectURL(previewImg.dataset.objectUrl);
-  previewImg.dataset.objectUrl = URL.createObjectURL(file);
-  previewImg.src = previewImg.dataset.objectUrl;
+  try {
+    file=(await snapshotSelectedPhoto(file)).file;
+    lastUploadedPhotoFile=file;
+    previewImg.dataset.objectUrl=URL.createObjectURL(file);
+    previewImg.src=previewImg.dataset.objectUrl;
+  } catch(e){
+    loadingEl.style.display="none";
+    document.getElementById("scanner-placeholder").style.display="block";
+    alert(e.message);
+    return;
+  }
   previewWrapper.querySelector(".ocr-crop-debug-panel")?.remove();
   const debugEpoch = await prepareOcrCropDebug();
   const showCrops = debugEpoch !== null;
@@ -2723,7 +2730,7 @@ async function handleImageUpload(file) {
   }
 }
 
-async function saveScoreData(d) {
+async function saveScoreData(d, {signal, refresh = true} = {}) {
   const payload = {
     song_key: d.song_key || "unknown",
     user_id: getCurrentUserId(),
@@ -2754,19 +2761,29 @@ async function saveScoreData(d) {
   };
 
   const res = await fetch("/api/scores", {
+    signal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
   });
   const result = await res.json();
   if (!res.ok || !result.success) {
-    throw new Error(result.detail || "保存成绩失败");
+    const error=new Error(typeof result.detail==="string"?result.detail:"保存成绩失败");
+    // FastAPI's request-body validation rejects before the score handler.
+    // Other server/network errors may occur after commit: keep those uncertain.
+    if(res.status===422&&Array.isArray(result.detail)&&result.detail.length&&
+       result.detail.every(item=>Array.isArray(item?.loc)&&item.loc[0]==="body"))error.code="PHOTO_SAVE_REJECTED";
+    throw error;
   }
+  if (refresh) refreshAfterScoreUpload();
+  return result;
+}
+
+function refreshAfterScoreUpload() {
   loadScores();
   currentDbrData = null;
   currentDbm9Data = null;
   currentDbm10Data = null;
-  return result;
 }
 
 // Debug observations are delivered only by an in-memory callback; neither the
@@ -2916,6 +2933,9 @@ function mountOcrCropDebug(host, source, debug) {
   host.append(panel);
 }
 
+// On phone-width screens render at most one full-size debug preview.
+  // A closed result keeps only lightweight crop coordinates, not a decoded
+  // cabinet image and SVG for every image in a long batch.
 function mountBatchOcrCropDebug(host,source,debug) {
   if(!host||!source||!debug||!ocrCropDebugEnabled())return;
   if(!matchMedia("(max-width: 767px)").matches){
@@ -2959,9 +2979,173 @@ function batchRecognitionFailure(data) {
     + (version ? " · OCR " + version : "") + "）";
 }
 
-async function handleBatchImageUpload(fileList) {
+const PHOTO_MODEL_INIT_LIMIT_MS = 105000;
+const BATCH_STAGE_LIMIT_MS = Object.freeze({identity:15000, debug:4000, prewarm:25000, decode:22000, ocr:75000, save:20000});
+let activePhotoBatch = null;
+const submittedPhotoFingerprints = new Map();
+const PHOTO_SUBMISSION_STORAGE_PREFIX = "iidx-photo-submission-v1:";
+function photoSubmissionKey(fingerprint, userId) {
+  return typeof fingerprint==="string" ? `${userId}:${fingerprint}` : fingerprint;
+}
+function readPhotoSubmission(key) {
+  let state=submittedPhotoFingerprints.get(key);
+  if(!state&&typeof key==="string"){
+    try{state=sessionStorage.getItem(PHOTO_SUBMISSION_STORAGE_PREFIX+key);}catch(_){}
+  }
+  return state==="saved"||state==="unknown"?state:null;
+}
+function setPhotoSubmission(key,state) {
+  if(state)submittedPhotoFingerprints.set(key,state);
+  else submittedPhotoFingerprints.delete(key);
+  if(typeof key!=="string")return;
+  try{
+    if(state)sessionStorage.setItem(PHOTO_SUBMISSION_STORAGE_PREFIX+key,state);
+    else sessionStorage.removeItem(PHOTO_SUBMISSION_STORAGE_PREFIX+key);
+  }catch(_){} // Memory-only protection when session storage is unavailable.
+}
+
+const batchPhotoPreviewUrls = new Set();
+function releaseBatchPhotoPreviews(){
+  for(const url of batchPhotoPreviewUrls)URL.revokeObjectURL(url);
+  batchPhotoPreviewUrls.clear();
+}
+
+function endPhotoBatchStage(batch, stop) {
+  if (!batch || batch !== activePhotoBatch) return;
+  if (stop) batch.stopRequested = true;
+  // Once a POST has left the device, let its bounded acknowledgement finish.
+  if (batch.phase !== "save") batch.cancelStage?.();
+}
+
+function snapshotSelectedPhoto(file) {
+  const readWithReader=()=>new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    const timer=setTimeout(()=>{
+      if(reader.readyState===FileReader.LOADING)reader.abort();
+      reject(new Error("读取照片超时"));
+    },18000);
+    const finish=()=>clearTimeout(timer);
+    reader.onload=()=>{finish();resolve(reader.result);};
+    reader.onerror=()=>{finish();reject(reader.error||new Error("读取照片失败"));};
+    reader.onabort=()=>{finish();reject(new Error("读取照片已中断"));};
+    try{reader.readAsArrayBuffer(file);}catch(e){finish();reject(e);}
+  });
+  return readWithReader().catch(error=>{
+    if(typeof file.arrayBuffer!=="function"||/超时|中断/.test(error.message))throw error;
+    let timer;
+    return Promise.race([file.arrayBuffer(),new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(new Error("读取照片超时")),10000);
+    })]).finally(()=>clearTimeout(timer));
+  }).then(bytes=>{
+    if(!(bytes instanceof ArrayBuffer)||!bytes.byteLength)throw new Error("照片没有可读内容");
+    const head=new Uint8Array(bytes,0,Math.min(8,bytes.byteLength));
+    const type=head[0]===0x89&&head[1]===0x50&&head[2]===0x4e&&head[3]===0x47?"image/png":
+      head[0]===0xff&&head[1]===0xd8?"image/jpeg":file.type;
+    return {file:new File([bytes],file.name,{type,lastModified:file.lastModified}),bytes};
+  }).catch(error=>{
+    const result=new Error("未读取到完整的所选照片；请在相簿打开原图，并只重新选择这一张。");
+    result.cause=error;
+    throw result;
+  });
+}
+
+async function photoBatchFingerprint(file, bytes, signal) {
+  if (!globalThis.crypto?.subtle) return file;
+  if(signal.aborted)throw signal.reason;
+  const hash=await crypto.subtle.digest("SHA-256",bytes);
+  return Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join("");
+}
+
+function runPhotoBatchStage(batch, phase, work) {
+  const labels={identity:"核对照片",debug:"核对调试权限",prewarm:"准备识别模型和曲库",decode:"解码／压缩照片",ocr:"识别结算画面",save:"等待保存回执"};
+  const limit=BATCH_STAGE_LIMIT_MS[phase];
+  const controller=new AbortController();
+  batch.phase=phase;
+  batch.step=labels[phase];
+  batch.update();
+  // Race the promise as well as aborting its signal; not all image/browser
+  // APIs can be interrupted. Late results never rejoin this file's workflow.
+  return new Promise((resolve,reject)=>{
+    const abort=error=>{controller.abort(error);reject(error);};
+    let timer, started=performance.now(), kind="scan", scanLeft=limit, modelLeft=PHOTO_MODEL_INIT_LIMIT_MS;
+    const arm=()=>{
+      clearTimeout(timer);
+      started=performance.now();
+      timer=setTimeout(()=>{
+        const model=kind==="model";
+        const error=new Error(phase==="ocr"||phase==="prewarm"
+          ? `${model?"模型加载":labels[phase]}超时（${(model?PHOTO_MODEL_INIT_LIMIT_MS:limit)/1000} 秒） · 停在：${batch.step}`
+          : `${labels[phase]}超时（${limit/1000} 秒）`);
+        if(model)error.code="PHOTO_OCR_MODEL_TIMEOUT";
+        abort(error);
+      },Math.max(0,kind==="model"?modelLeft:scanLeft));
+    };
+    arm();
+    batch.cancelStage=()=>abort(new Error(batch.stopRequested?"已停止，未提交":"已跳过，未提交"));
+    if(batch.stopRequested&&phase!=="save")batch.cancelStage();
+    else Promise.resolve().then(()=>{
+      if(controller.signal.aborted)throw controller.signal.reason;
+      return work(controller.signal, (label,details)=>{
+        if(controller.signal.aborted || typeof label!=="string")return;
+        const next=(phase==="ocr"||phase==="prewarm")&&details==="model"?"model":"scan";
+        if(next!==kind){
+          if(kind==="model")modelLeft-=performance.now()-started;
+          else scanLeft-=performance.now()-started;
+          kind=next;arm();
+        }
+        if(batch.step!==label){batch.step=label;batch.update();}
+      });
+    }).then(resolve,reject);
+    controller.signal.addEventListener("abort",()=>clearTimeout(timer),{once:true});
+    // The timeout/cancel race and the work are both handled, even if an
+    // uninterruptible browser decoder resolves after the file has advanced.
+    batch.stageCleanup=()=>{clearTimeout(timer);batch.cancelStage=null;};
+  }).finally(()=>batch.stageCleanup());
+}
+
+// A duplicate can still be useful to verify a new recognizer. This path
+// cannot enter batch saving (or its manual save/vote UI).
+async function recognizeDuplicatePhotoOnly(file, host, button) {
+  if(activePhotoBatch)return;
+  const batch={phase:null,step:"准备只读识别",stopRequested:false,cancelStage:null,
+    update:()=>{status.textContent=batch.step;}};
+  const status=document.createElement("div");
+  status.dataset.noI18n="";
+  status.dataset.photoPreviewState="processing";
+  status.textContent=batch.step;
+  host.append(status);
+  button.disabled=true;
+  activePhotoBatch=batch;
+  try {
+    const debugEpoch=await runPhotoBatchStage(batch,"debug",()=>prepareOcrCropDebug());
+    const source=await runPhotoBatchStage(batch,"decode",()=>compressImageForUpload(file,1440,.85));
+    let crops;
+    const data=await runPhotoBatchStage(batch,"ocr",(signal,notify)=>recognizeIIDXLocally(
+      source,(_,label,detail)=>notify(label,detail),
+      debugEpoch===null?undefined:r=>{if(!signal.aborted&&ocrCropDebugEnabled()&&debugEpoch===ocrDebugPermissionEpoch)crops=r;},
+      true,signal));
+    status.textContent=data?.success
+      ? `仅识别，未保存：${data.title??data.song_key??"未知曲目"} · ${data.difficulty??"—"} · EX ${data.ex_score??"—"} · 机显 ${data.displayed_lamp??"—"}／推定 ${data.true_lamp??"—"} · PG/G/GOOD/BAD/POOR ${[data.pgreat,data.great,data.good,data.bad,data.poor].map(x=>x??"—").join("/")} · FAST/SLOW ${data.fast??"—"}/${data.slow??"—"} · CB ${data.combo_break??"—"}`
+      : `仅识别，未保存：${batchRecognitionFailure(data)}`;
+    if(crops&&ocrCropDebugEnabled()&&debugEpoch===ocrDebugPermissionEpoch){
+      const previewUrl=URL.createObjectURL(source);
+      host.dataset.debugPhotoUrl=previewUrl;
+      batchPhotoPreviewUrls.add(previewUrl);
+      mountBatchOcrCropDebug(host,previewUrl,crops);
+    }
+  }catch(error){status.textContent=`仅识别，未保存：${error?.message||"识别失败"}`;}
+  finally{status.dataset.photoPreviewState="complete";activePhotoBatch=null;button.disabled=false;}
+}
+
+async function handleBatchImageUpload(fileList, retryUnknownKey=null) {
   const files = Array.from(fileList);
-  if (!files.length) return;
+  if (!files.length || activePhotoBatch) return;
+  let eagerRemaining=8*1024*1024;
+  const selectedPhotos=files.map(file=>{
+    if(file.size>eagerRemaining)return null;
+    eagerRemaining-=file.size;
+    return snapshotSelectedPhoto(file).then(value=>({value}),error=>({error}));
+  });
 
   const placeholderEl = document.getElementById("scanner-placeholder");
   const singleResultEl = document.getElementById("scanner-result");
@@ -2976,12 +3160,17 @@ async function handleBatchImageUpload(fileList) {
   if (loadingEl) loadingEl.style.display = "none";
   if (previewWrapper) previewWrapper.style.display = "none";
   if (batchContainer) batchContainer.style.display = "block";
+  releaseBatchPhotoPreviews();
   if (batchList) batchList.innerHTML = "";
 
   let savedCount = 0;
   let skippedCount = 0;
-  let doneCount = 0;
-  let phase = "读取照片", skip = false, stop = false, saving = false;
+  let doneCount = 0, unknownCount = 0, duplicateCount = 0;
+  const retryable = [];
+  const seen = new Set();
+  const userId=getCurrentUserId();
+  const batch = {phase:null,step:"准备照片",startupError:null,stopRequested:false,cancelStage:null,update:null};
+  activePhotoBatch=batch;
   const batchRecognizedItems = [];
   batchFailedItems = [];
 
@@ -3008,34 +3197,34 @@ async function handleBatchImageUpload(fileList) {
               <div>
                 <div style="font-weight: 800; color: #fff; font-size: 1.05rem;">正在批量解析成绩图 (${doneCount} / ${files.length})... ${progressPercent}%</div>
                 <div style="font-size: 0.82rem; color: var(--text-secondary); margin-top: 0.2rem;">
-                  已识别存入 ${savedCount} 首 · 正在处理第 ${Math.min(doneCount + 1, files.length)} 张照片 · ${escapeHtml(phase)}
+                  已识别存入 ${savedCount} 首 · ${batch.phase==="prewarm"?"开始前":`第 ${Math.min(doneCount+1,files.length)} 张`} · ${escapeHtml(batch.step)}
                 </div>
               </div>
             </div>
             <div style="font-size: 0.82rem; color: var(--accent-cyan); font-weight: 700;">
-              <button type="button" id="ocr-visual-skip" class="btn-secondary" ${saving?"disabled":""}>跳过这张</button>
-              <button type="button" id="ocr-visual-stop" class="btn-secondary" ${stop?"disabled":""}>停止剩余</button>
+              <button type="button" id="batch-skip-photo" class="btn-secondary" ${(batch.phase==="save"||batch.phase==="prewarm")?"disabled":""}>跳过这张</button>
+              <button type="button" id="batch-stop-photos" class="btn-secondary" ${batch.stopRequested?"disabled":""}>停止剩余</button>
             </div>
           </div>
           ${jumpPillsHtml}
         </div>
       `;
-      document.getElementById("ocr-visual-skip")?.addEventListener("click",()=>{skip=true;phase="正在跳过";updateSummary();});
-      document.getElementById("ocr-visual-stop")?.addEventListener("click",()=>{stop=true;phase="正在停止";updateSummary();});
     } else {
       batchSummary.innerHTML = `
         <div style="background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 10px; padding: 1.1rem; box-shadow: 0 4px 12px rgba(0,0,0,0.3);">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
             <div>
               <div style="font-weight: 800; color: #fff; font-size: 1.1rem; display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
-                <span>${stop?"已停止":"🎉 批量解析完成"} (共 ${files.length} 张照片)</span>
+                <span>${batch.stopRequested?"已停止":batch.startupError?"未开始识别":"🎉 批量解析完成"}（处理 ${doneCount} / ${files.length} 张）</span>
                 <span style="font-size: 0.8rem; background: rgba(0,230,118,0.2); color: #00e676; border: 1px solid #00e676; padding: 2px 8px; border-radius: 4px; font-weight: 700;">
                   ✅ 成功存入 ${savedCount} 首
                 </span>
-                ${skippedCount > 0 ? `<span style="font-size: 0.8rem; background: rgba(255,82,82,0.2); color: #ff5252; border: 1px solid #ff5252; padding: 2px 8px; border-radius: 4px; font-weight: 700;">跳过 ${skippedCount} 张</span>` : ''}
+                ${skippedCount > 0 ? `<span>跳过 ${skippedCount} 张</span>` : ''}
+                ${duplicateCount ? `<span>重复照片 ${duplicateCount} 张</span>` : ''}
+                ${unknownCount ? `<span>保存结果未知 ${unknownCount} 张，请先核对成绩列表</span>` : ''}
               </div>
-              <div style="font-size: 0.84rem; color: var(--text-secondary); margin-top: 0.35rem;">
-                💬 所有识别结果已在下方全部展开，您可以逐个查看判定数据，并在各曲卡片内直接输入评语与提案定级。
+              <div ${batch.startupError?"data-no-i18n":""} style="font-size: 0.84rem; color: var(--text-secondary); margin-top: 0.35rem;">
+                ${batch.startupError?escapeHtml(batch.startupError):"💬 所有识别结果已在下方全部展开，您可以逐个查看判定数据，并在各曲卡片内直接输入评语与提案定级。"}
               </div>
             </div>
             <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center;">
@@ -3044,6 +3233,7 @@ async function handleBatchImageUpload(fileList) {
                   📤 Upload ${batchFailedItems.length} failed photo(s) as discrepancies
                 </button>
               ` : ''}
+              ${retryable.length?`<button type="button" id="batch-retry-not-sent" class="btn-secondary" data-no-i18n>重试 ${retryable.length} 张未提交照片</button>`:""}
               <button type="button" class="btn-secondary" style="font-size: 0.8rem; padding: 0.45rem 0.9rem;" onclick="clearBatchScanResults()">
                 🗑️ 清空列表
               </button>
@@ -3056,68 +3246,159 @@ async function handleBatchImageUpload(fileList) {
     }
   };
 
-  updateSummary(true);
+  batch.update=()=>{
+    updateSummary(doneCount<files.length && !batch.startupError && !(batch.stopRequested&&!batch.phase));
+    document.getElementById("batch-skip-photo")?.addEventListener("click",()=>endPhotoBatchStage(batch,false));
+    document.getElementById("batch-stop-photos")?.addEventListener("click",()=>endPhotoBatchStage(batch,true));
+    document.getElementById("batch-retry-not-sent")?.addEventListener("click",()=>handleBatchImageUpload(retryable));
+  };
+  batch.update();
 
-  const userId = getCurrentUserId();
-  for (let i = 0; i < files.length; i++) {
-    if (stop) break;
-    skip=false;phase="读取照片";updateSummary();
-    const rawFile = files[i];
-    const debugEpoch = await prepareOcrCropDebug();
-    const showCrops = debugEpoch !== null;
-    let cropDebug = null;
-    let previewUrl = "";
-    try {
-      previewUrl = URL.createObjectURL(rawFile);
-    } catch (_) {}
-
-    try {
-      const compressedBlob = await compressImageForUpload(rawFile, 1440, 0.85);
-      if (typeof window.recognizeIIDXLocally !== "function") {
-        throw new Error("浏览器本地识别引擎未加载");
-      }
-      const data = await recognizeIIDXLocally(compressedBlob, (_, label) => {if(!stop && !skip && typeof label==="string"){phase=label;updateSummary();}}, showCrops ? value => {
-        if (debugEpoch === ocrDebugPermissionEpoch && ocrCropDebugEnabled()) cropDebug = value;
-      } : undefined);
-      if (skip || stop) {
-        skippedCount++;
-        appendBatchSkippedCard(rawFile.name,previewUrl,"已跳过，未提交",null,null);
-        continue;
-      }
-      if (data && data.success && data.is_battle && data.ex_score) {
-        saving=true;phase="等待保存回执";updateSummary();
-        await saveScoreData(data);
-        data.auto_saved = true;
-        savedCount++;
-        const itemIdx = batchRecognizedItems.length;
-        data._previewUrl = previewUrl;
-        data._fileName = rawFile.name;
-        batchRecognizedItems.push(data);
-        appendBatchResultCard(data, itemIdx, cropDebug && debugEpoch === ocrDebugPermissionEpoch ? {cropDebug} : null);
-      } else {
-        skippedCount++;
-        const reason = batchRecognitionFailure(data);
-        const failIdx = batchFailedItems.length;
-        batchFailedItems.push({ file: rawFile, fileName: rawFile.name, reason, data: data || null, uploaded: false });
-        appendBatchSkippedCard(rawFile.name, previewUrl, reason, failIdx, cropDebug && debugEpoch === ocrDebugPermissionEpoch ? {cropDebug} : null);
-      }
-    } catch (e) {
-      skippedCount++;
-      const reason = e.message || "上传解析失败";
-      const failIdx = batchFailedItems.length;
-      batchFailedItems.push({ file: rawFile, fileName: rawFile.name, reason, data: null, uploaded: false });
-      appendBatchSkippedCard(rawFile.name, previewUrl, reason, failIdx, cropDebug && debugEpoch === ocrDebugPermissionEpoch ? {cropDebug} : null);
-      console.error("Batch recognition error:", e);
-    } finally {
-      saving=false;doneCount++;
-      updateSummary(!stop && doneCount < files.length);
+  const problem=(file, preview, reason, data, debug, reportable, unknownKey=null, duplicate=false)=>{
+    let index=null;
+    if(reportable){
+      index=batchFailedItems.length;
+      batchFailedItems.push({file,fileName:file.name,reason,data,uploaded:false});
     }
-  }
+    appendBatchSkippedCard(file.name,preview,reason,index,debug?{cropDebug:debug}:null,
+      unknownKey!==null?"保存结果未知":duplicate?"重复照片":"未能存入");
+    const last=batchList?.lastElementChild;
+    if(last){
+      last.dataset.batchPhotoIndex=String(doneCount+1);
+      if(duplicate){
+        const button=document.createElement("button");
+        button.type="button";button.className="btn-secondary";
+        button.textContent="重新识别（不保存）";
+        button.dataset.noI18n="";
+        let host;
+        button.addEventListener("click",()=>{
+          if(activePhotoBatch)return;
+          const previousUrl=host?.dataset.debugPhotoUrl;
+          if(previousUrl){URL.revokeObjectURL(previousUrl);batchPhotoPreviewUrls.delete(previousUrl);}
+          host?.remove();
+          host=document.createElement("div");
+          last.appendChild(host);
+          recognizeDuplicatePhotoOnly(file,host,button);
+        });
+        last.appendChild(button);
+      }
+      if(unknownKey!==null){
+        const button=document.createElement("button");
+        button.type="button";button.className="btn-secondary";
+        button.textContent="核对后重试此图";
+        button.addEventListener("click",()=>{
+          if(activePhotoBatch)return;
+          if(getCurrentUserId()!==userId||readPhotoSubmission(unknownKey)!=="unknown")return;
+          if(window.confirm("请先到成绩列表确认这张没有存入。确定没有该成绩，要只重试这张照片吗？")){
+            handleBatchImageUpload([file],unknownKey);
+          }
+        });
+        last.appendChild(button);
+      }
+    }
+  };
 
-  loadScores();
-  currentDbrData = null;
-  currentDbm9Data = null;
-  currentDbm10Data = null;
+  try {
+    try {
+      // An already-open/cached tab can still have the previous recognizer.
+      // Keep its legacy entry functional instead of requiring a mid-batch reload.
+    } catch(error) {
+      if(!batch.stopRequested)batch.startupError=`识别未启动：${error.message||"准备模型失败"}。这批照片都未提交。`;
+      retryable.push(...files);
+      selectedPhotos.fill(null);
+      return;
+    } finally {
+      batch.phase=null;
+    }
+    for (const [sourceIndex,rawFile] of files.entries()) {
+      if (batch.stopRequested) {selectedPhotos[sourceIndex]=null;retryable.push(rawFile);continue;}
+      let cropDebug=null, previewUrl="", data=null, fingerprint=null, submissionKey=null, debugEpoch=null, saveStarted=false;
+      const safeDebug=()=>cropDebug && debugEpoch===ocrDebugPermissionEpoch && ocrCropDebugEnabled()?cropDebug:null;
+      try {
+        let stableFile;
+        fingerprint=await runPhotoBatchStage(batch,"identity",async signal=>{
+          const staged=selectedPhotos[sourceIndex] ? await selectedPhotos[sourceIndex] : {value:await snapshotSelectedPhoto(rawFile)};
+          selectedPhotos[sourceIndex]=null;
+          if(staged.error)throw staged.error;
+          stableFile=staged.value.file;
+          return photoBatchFingerprint(rawFile,staged.value.bytes,signal);
+        });
+        submissionKey=photoSubmissionKey(fingerprint,userId);
+        const known=readPhotoSubmission(submissionKey);
+        if(known==="unknown"&&submissionKey!==retryUnknownKey){
+          unknownCount++;
+          problem(typeof submissionKey==="string"?stableFile:rawFile,previewUrl,"曾提交但未确认；请先核对成绩。本次没重复提交。",null,null,false,submissionKey);
+          continue;
+        }
+        if(known==="saved"||seen.has(fingerprint)){
+          duplicateCount++;
+          problem(stableFile,previewUrl,known==="saved"?"这张原图在本标签页已确认保存；本次未重复提交。":"与本批较早的照片内容完全相同，只处理一次。",null,null,false,null,true);
+          continue;
+        }
+        seen.add(fingerprint);
+        debugEpoch=await runPhotoBatchStage(batch,"debug",()=>prepareOcrCropDebug());
+        const source=await runPhotoBatchStage(batch,"decode",()=>compressImageForUpload(stableFile,1440,.85));
+        try {
+          previewUrl=URL.createObjectURL(source);
+          batchPhotoPreviewUrls.add(previewUrl);
+        } catch(_){}
+        if(typeof window.recognizeIIDXLocally!=="function")throw new Error("浏览器本地识别引擎未加载");
+        data=await runPhotoBatchStage(batch,"ocr",(signal,notify)=>recognizeIIDXLocally(source,(_,label,details)=>notify(label,details),debugEpoch===null?undefined:value=>{
+          if(!signal.aborted && debugEpoch===ocrDebugPermissionEpoch && ocrCropDebugEnabled())cropDebug=value;
+        },true,signal));
+        if(!data?.success||!data?.is_battle||!data.ex_score){
+          skippedCount++;
+          retryable.push(rawFile);
+          problem(stableFile,previewUrl,batchRecognitionFailure(data),data,safeDebug(),true);
+          continue;
+        }
+
+        await runPhotoBatchStage(batch,"save",signal=>{
+          if(getCurrentUserId()!==userId)throw new Error("批处理期间已切换账号，未提交。请重新选择照片。");
+          saveStarted=true;
+          setPhotoSubmission(submissionKey,"unknown");
+          return saveScoreData(data,{signal,refresh:false});
+        });
+        setPhotoSubmission(submissionKey,"saved");
+        data.auto_saved=true;
+        const itemIdx=batchRecognizedItems.length;
+        data._previewUrl=previewUrl;
+        data._fileName=rawFile.name;
+        batchRecognizedItems.push(data);
+        savedCount++;
+        appendBatchResultCard(data,itemIdx,safeDebug()?{cropDebug:safeDebug()}:null);
+        const last=batchList?.lastElementChild;
+        if(last) last.dataset.batchPhotoIndex=String(doneCount+1);
+      } catch (e) {
+        if(saveStarted&&e.code==="PHOTO_SAVE_REJECTED"){
+          const priorUnknown=submissionKey===retryUnknownKey;
+          if(!priorUnknown)setPhotoSubmission(submissionKey,null);
+          skippedCount++;
+          if(!priorUnknown)retryable.push(rawFile);
+          problem(rawFile,previewUrl,`本次成绩未提交：${e.message}${priorUnknown?"。上次保存结果仍未知。":""}`,data,safeDebug(),false,priorUnknown?submissionKey:null);
+        }else if(saveStarted && readPhotoSubmission(submissionKey)==="unknown"){
+
+          unknownCount++;
+          problem(rawFile,previewUrl,`保存结果未知：${e.message||"没有收到保存回执"}。未自动重试，请先核对成绩列表。`,null,safeDebug(),false,submissionKey);
+        } else if(!saveStarted){
+          skippedCount++;
+          retryable.push(rawFile);
+          problem(rawFile,previewUrl,e.message||"识别未完成，未提交",data,safeDebug(),!batch.stopRequested);
+        } else {
+          console.error("Batch result card error after verified save:",e);
+        }
+      } finally {
+        batch.phase=null;
+        doneCount++;
+        batch.update();
+      }
+    }
+  } finally {
+    activePhotoBatch=null;
+    batch.phase=null;
+    batch.update();
+    if(savedCount||unknownCount)refreshAfterScoreUpload();
+  }
 }
 
 function appendBatchResultCard(data, idx, debug) {
@@ -3201,7 +3482,7 @@ function appendBatchResultCard(data, idx, debug) {
   }
 }
 
-function appendBatchSkippedCard(fileName, previewUrl, reason, failIdx, debug) {
+function appendBatchSkippedCard(fileName, previewUrl, reason, failIdx, debug, label="未能存入") {
   const batchList = document.getElementById("scanner-batch-list");
   if (!batchList) return;
 
@@ -3218,7 +3499,7 @@ function appendBatchSkippedCard(fileName, previewUrl, reason, failIdx, debug) {
       ` : ''}
       <div style="flex: 1; min-width: 160px;">
         <div style="font-weight: 700; color: #ff5252; font-size: 0.95rem;">
-          ⚠️ 未能存入: ${escapeHtml(fileName || '照片')}
+          ⚠️ ${escapeHtml(label)}: ${escapeHtml(fileName || '照片')}
         </div>
         <div style="font-size: 0.82rem; color: var(--text-secondary); margin-top: 0.25rem;">
           ${escapeHtml(reason || '未通过校验')}
@@ -3231,11 +3512,14 @@ function appendBatchSkippedCard(fileName, previewUrl, reason, failIdx, debug) {
       ` : ''}
     </div>
   `;
-  if (debug) mountOcrCropDebug(card, previewUrl, debug.cropDebug);
+  if (debug) mountBatchOcrCropDebug(card, previewUrl, debug.cropDebug);
+  for(const img of card.querySelectorAll("img"))img.addEventListener("error",()=>img.remove(),{once:true});
   batchList.appendChild(card);
 }
 
 function clearBatchScanResults() {
+  if (activePhotoBatch) return;
+  releaseBatchPhotoPreviews();
   batchFailedItems = [];
   const batchContainer = document.getElementById("scanner-batch-container");
   const batchList = document.getElementById("scanner-batch-list");
