@@ -2916,6 +2916,34 @@ function mountOcrCropDebug(host, source, debug) {
   host.append(panel);
 }
 
+function mountBatchOcrCropDebug(host,source,debug) {
+  if(!host||!source||!debug||!ocrCropDebugEnabled())return;
+  if(!matchMedia("(max-width: 767px)").matches){
+    mountOcrCropDebug(host,source,debug);
+    return;
+  }
+  const details=document.createElement("details");
+  details.className="ocr-batch-debug-lazy";
+  const summary=document.createElement("summary");
+  summary.textContent="查看 OCR 裁框";
+  summary.setAttribute("data-no-i18n","");
+  details.append(summary);
+  const content=document.createElement("div");
+  details.append(content);
+  const clear=element=>{
+    for(const image of element.querySelectorAll("img"))image.removeAttribute("src");
+    element.replaceChildren();
+  };
+  details.addEventListener("toggle",()=>{
+    if(!details.open){clear(content);return;}
+    if(!ocrCropDebugEnabled()){details.open=false;return;}
+    for(const other of document.querySelectorAll("#scanner-batch-list details.ocr-batch-debug-lazy[open]"))
+      if(other!==details){other.open=false;const panel=other.querySelector("div");if(panel)clear(panel);}
+    if(!content.children.length)mountOcrCropDebug(content,source,debug);
+  });
+  host.append(details);
+}
+
 function batchRecognitionFailure(data) {
   if (data?.is_battle === false) return "非 BATTLE 模式成绩图（仅收录 DBM/DBR 双侧成绩）";
   if (!data?.title) return "未能匹配到曲库谱面";
@@ -2953,6 +2981,7 @@ async function handleBatchImageUpload(fileList) {
   let savedCount = 0;
   let skippedCount = 0;
   let doneCount = 0;
+  let phase = "读取照片", skip = false, stop = false, saving = false;
   const batchRecognizedItems = [];
   batchFailedItems = [];
 
@@ -2979,24 +3008,27 @@ async function handleBatchImageUpload(fileList) {
               <div>
                 <div style="font-weight: 800; color: #fff; font-size: 1.05rem;">正在批量解析成绩图 (${doneCount} / ${files.length})... ${progressPercent}%</div>
                 <div style="font-size: 0.82rem; color: var(--text-secondary); margin-top: 0.2rem;">
-                  已识别存入 ${savedCount} 首 · 正在处理第 ${Math.min(doneCount + 1, files.length)} 张照片...
+                  已识别存入 ${savedCount} 首 · 正在处理第 ${Math.min(doneCount + 1, files.length)} 张照片 · ${escapeHtml(phase)}
                 </div>
               </div>
             </div>
             <div style="font-size: 0.82rem; color: var(--accent-cyan); font-weight: 700;">
-              ⚡ 每张图识别后立即可在下方提议定级与逐曲发表评语
+              <button type="button" id="ocr-visual-skip" class="btn-secondary" ${saving?"disabled":""}>跳过这张</button>
+              <button type="button" id="ocr-visual-stop" class="btn-secondary" ${stop?"disabled":""}>停止剩余</button>
             </div>
           </div>
           ${jumpPillsHtml}
         </div>
       `;
+      document.getElementById("ocr-visual-skip")?.addEventListener("click",()=>{skip=true;phase="正在跳过";updateSummary();});
+      document.getElementById("ocr-visual-stop")?.addEventListener("click",()=>{stop=true;phase="正在停止";updateSummary();});
     } else {
       batchSummary.innerHTML = `
         <div style="background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 10px; padding: 1.1rem; box-shadow: 0 4px 12px rgba(0,0,0,0.3);">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
             <div>
               <div style="font-weight: 800; color: #fff; font-size: 1.1rem; display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
-                <span>🎉 批量解析完成 (共 ${files.length} 张照片)</span>
+                <span>${stop?"已停止":"🎉 批量解析完成"} (共 ${files.length} 张照片)</span>
                 <span style="font-size: 0.8rem; background: rgba(0,230,118,0.2); color: #00e676; border: 1px solid #00e676; padding: 2px 8px; border-radius: 4px; font-weight: 700;">
                   ✅ 成功存入 ${savedCount} 首
                 </span>
@@ -3028,6 +3060,8 @@ async function handleBatchImageUpload(fileList) {
 
   const userId = getCurrentUserId();
   for (let i = 0; i < files.length; i++) {
+    if (stop) break;
+    skip=false;phase="读取照片";updateSummary();
     const rawFile = files[i];
     const debugEpoch = await prepareOcrCropDebug();
     const showCrops = debugEpoch !== null;
@@ -3042,10 +3076,16 @@ async function handleBatchImageUpload(fileList) {
       if (typeof window.recognizeIIDXLocally !== "function") {
         throw new Error("浏览器本地识别引擎未加载");
       }
-      const data = await recognizeIIDXLocally(compressedBlob, undefined, showCrops ? value => {
+      const data = await recognizeIIDXLocally(compressedBlob, (_, label) => {if(!stop && !skip && typeof label==="string"){phase=label;updateSummary();}}, showCrops ? value => {
         if (debugEpoch === ocrDebugPermissionEpoch && ocrCropDebugEnabled()) cropDebug = value;
       } : undefined);
+      if (skip || stop) {
+        skippedCount++;
+        appendBatchSkippedCard(rawFile.name,previewUrl,"已跳过，未提交",null,null);
+        continue;
+      }
       if (data && data.success && data.is_battle && data.ex_score) {
+        saving=true;phase="等待保存回执";updateSummary();
         await saveScoreData(data);
         data.auto_saved = true;
         savedCount++;
@@ -3069,8 +3109,8 @@ async function handleBatchImageUpload(fileList) {
       appendBatchSkippedCard(rawFile.name, previewUrl, reason, failIdx, cropDebug && debugEpoch === ocrDebugPermissionEpoch ? {cropDebug} : null);
       console.error("Batch recognition error:", e);
     } finally {
-      doneCount++;
-      updateSummary(doneCount < files.length);
+      saving=false;doneCount++;
+      updateSummary(!stop && doneCount < files.length);
     }
   }
 
@@ -3151,7 +3191,7 @@ function appendBatchResultCard(data, idx, debug) {
     <div id="${containerId}" class="tier-vote-container" style="margin-top: 0.6rem; border-top: 1px solid var(--border-color); padding-top: 0.8rem;"></div>
   `;
 
-  if (debug) mountOcrCropDebug(card, photoUrl, debug.cropDebug);
+  if (debug) mountBatchOcrCropDebug(card, photoUrl, debug.cropDebug);
   batchList.appendChild(card);
 
   // Immediately load Tier Voting & Comments for this song!
