@@ -3117,6 +3117,9 @@ async function recognizeDuplicatePhotoOnly(file, host, button) {
   button.disabled=true;
   activePhotoBatch=batch;
   try {
+    if(typeof window.prepareIIDXPhotoRecognition==="function"){
+      await runPhotoBatchStage(batch,"prewarm",(signal,notify)=>window.prepareIIDXPhotoRecognition(signal,notify));
+    }
     const debugEpoch=await runPhotoBatchStage(batch,"debug",()=>prepareOcrCropDebug());
     const source=await runPhotoBatchStage(batch,"decode",()=>compressImageForUpload(file,1440,.85));
     let crops;
@@ -3302,6 +3305,9 @@ async function handleBatchImageUpload(fileList, retryUnknownKey=null) {
     try {
       // An already-open/cached tab can still have the previous recognizer.
       // Keep its legacy entry functional instead of requiring a mid-batch reload.
+      if(typeof window.prepareIIDXPhotoRecognition==="function"){
+        await runPhotoBatchStage(batch,"prewarm",(signal,notify)=>window.prepareIIDXPhotoRecognition(signal,notify));
+      }
     } catch(error) {
       if(!batch.stopRequested)batch.startupError=`识别未启动：${error.message||"准备模型失败"}。这批照片都未提交。`;
       retryable.push(...files);

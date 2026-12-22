@@ -74,7 +74,10 @@ class TestWebLocalRecognition(unittest.TestCase):
         cls.server = _TestStaticServer()
         cls.server.start()
         cls.pw = sync_playwright().start()
-        cls.browser = cls.pw.chromium.launch(headless=True)
+        engine = os.environ.get("IIDX_OCR_BROWSER", "chromium")
+        if engine not in {"chromium", "firefox", "webkit"}:
+            raise ValueError(f"Unsupported IIDX_OCR_BROWSER: {engine!r}")
+        cls.browser = getattr(cls.pw, engine).launch(headless=True)
         cls.page = cls.browser.new_page()
 
         def handle_api(route):
@@ -96,6 +99,14 @@ class TestWebLocalRecognition(unittest.TestCase):
         cls.browser.close()
         cls.pw.stop()
         cls.server.stop()
+
+    def setUp(self):
+        # Each test owns its mocked submissions; reload persistence is asserted
+        # within the dedup test using the same tab and origin.
+        self.page.evaluate("""() => {
+            for (const key of Object.keys(sessionStorage))
+                if(key.startsWith("iidx-photo-submission-v1:"))sessionStorage.removeItem(key);
+        }""")
 
     def _recognize(self, filename: str) -> dict:
         return self.page.evaluate(
@@ -123,20 +134,54 @@ class TestWebLocalRecognition(unittest.TestCase):
                 path = PRIVATE_FIXTURES / filename
                 self.assertTrue(path.is_file(), f"Required private fixture missing: {path}")
                 self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), case["sha256"])
-                rec = self.page.evaluate(
-                    """async filename => {
-                      const res = await fetch('/private-ocr-fixtures/' + encodeURIComponent(filename));
-                      if (!res.ok) throw new Error('Private fixture ' + res.status);
-                      const photo = new File([await res.blob()], filename, {type: filename.endsWith('.png') ? 'image/png' : 'image/jpeg'});
-                      return recognizeIIDXLocally(await compressImageForUpload(photo, 1440, 0.85));
-                    }""", filename)
-                self.assertEqual(
-                    {key: rec.get(key) for key in case["expected"]},
-                    case["expected"], filename)
+                if "player_side" in case:
+                    rec, debug = self._private_rec_with_debug(filename)
+                    with self.subTest(check="player side"):
+                        self.assertEqual(
+                            (rec.get("client_gauge") or {}).get("player_side"),
+                            case["player_side"], filename)
+                    if case.get("requires_left_clipped_option_anchor"):
+                        with self.subTest(check="left-clipped orange option anchor"):
+                            self._assert_left_clipped_option_anchor(rec, debug, filename)
+                    if "gauge_percent_range" in case:
+                        with self.subTest(check="independent gauge branch and percentage"):
+                            self.assertIsNotNone(debug, filename)
+                            probe = debug.get("lampProbe") or {}
+                            self.assertEqual(probe.get("curvePanel"), case["gauge_curve_panel"], filename)
+                            self.assertTrue(probe.get("sourceEnd"), filename)
+                            percent = probe.get("exactGaugePct")
+                            self.assertIsInstance(percent, (int, float), filename)
+                            lo, hi = case["gauge_percent_range"]
+                            self.assertTrue(lo <= percent <= hi, f"{filename}: actual gauge percent {percent}")
+                else:
+                    rec = self.page.evaluate(
+                        """async filename => {
+                          const res = await fetch('/private-ocr-fixtures/' + encodeURIComponent(filename));
+                          if (!res.ok) throw new Error('Private fixture ' + res.status);
+                          const photo = new File([await res.blob()], filename, {type: filename.endsWith('.png') ? 'image/png' : 'image/jpeg'});
+                          return recognizeIIDXLocally(await compressImageForUpload(photo, 1440, 0.85));
+                        }""", filename)
+                with self.subTest(check="recognized result"):
+                    self.assertEqual(
+                        {key: rec.get(key) for key in case["expected"]},
+                        case["expected"], filename)
 
-    def _private_rec_with_debug(self, filename, obscure_rim=False):
+    def _assert_left_clipped_option_anchor(self, rec, debug, filename):
+        self.assertTrue((rec.get("client_gauge") or {}).get("option_anchor"),
+                        f"{filename}: the left-clipped USE OPTION label must anchor recognition")
+        self.assertIsNotNone(debug, filename)
+        regions = {r["name"]: r for r in debug["regions"]}
+        label = regions.get("独立橙色 USE OPTION 标签")
+        text = regions.get("USE OPTION · 标签右侧文字")
+        self.assertIsNotNone(label, filename)
+        self.assertIsNotNone(text, filename)
+        self.assertLessEqual(label["x"], debug["width"] * 0.02, filename)
+        self.assertGreaterEqual(min(x for x, _ in text["points"]),
+                                label["x"] + label["w"] - 2, filename)
+
+    def _private_rec_with_debug(self, filename, obscure_rim=False, jpeg_variant=None):
         return self.page.evaluate(
-            """async ([name, obscure]) => {
+            """async ([name, obscure, jpegVariant]) => {
               const res = await fetch('/private-ocr-fixtures/' + encodeURIComponent(name));
               if (!res.ok) throw new Error('Private fixture ' + res.status);
               let blob = await res.blob();
@@ -150,12 +195,429 @@ class TestWebLocalRecognition(unittest.TestCase):
                 ctx.fillRect(300, 30, 34, 145);
                 blob = await new Promise(resolve => c.toBlob(resolve, 'image/png'));
               }
+              if (jpegVariant) {
+                const [targetWidth, quality] = jpegVariant;
+                const i = await createImageBitmap(blob);
+                const c = document.createElement('canvas');
+                c.width = targetWidth;
+                c.height = Math.round(i.height * targetWidth / i.width);
+                c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
+                i.close?.();
+                blob = await new Promise(resolve => c.toBlob(resolve, 'image/jpeg', quality));
+                if (!blob) throw Error('Fixture JPEG compression failed');
+              }
               const file = new File([blob], name, {type: blob.type});
               let debug;
               const rec = await recognizeIIDXLocally(
                 await compressImageForUpload(file, 1440, 0.85), null, data => debug = data);
               return [rec, debug];
-            }""", [filename, obscure_rim])
+            }""", [filename, obscure_rim, jpeg_variant])
+
+    def test_gauge_lamps_desktop_and_phone_variants(self):
+        # Actual browser JPEG preprocessing, not stored or edited numeric results.
+        # These three photos bracket both sides of the independent 79% rule.
+        matrix = (
+            ("Go-Beyond-1P-Assist-Lamp.jpg", 1280, None, "A-CLEAR", (71, 75)),
+            ("Go-Beyond-1P-Assist-Lamp.jpg", 390, (1200, .85), "A-CLEAR", (71, 75)),
+            ("Go-Beyond-1P-Assist-Lamp.jpg", 390, (1080, .85), "A-CLEAR", (71, 75)),
+            ("Go-Beyond-1P-Assist-Lamp.jpg", 390, (1280, .70), "A-CLEAR", (71, 75)),
+            ("Go-Ahead-Web-Result-Crop.png", 390, None, "E-CLEAR", None),
+            ("NPC-World-1P.jpg", 390, None, "A-CLEAR", None),
+            ("I-1P.jpg", 390, None, "FAILED", None),
+        )
+        goldens = json.loads(PRIVATE_EXPECTATIONS.read_text(encoding="utf-8"))
+        old_viewport = self.page.viewport_size
+        try:
+            for filename, viewport, variant, lamp, percent_bounds in matrix:
+                with self.subTest(fixture=filename, viewport=viewport, input_variant=variant):
+                    self.page.set_viewport_size({"width": viewport, "height": 844 if viewport == 390 else 960})
+                    spec = goldens[filename]
+                    self.assertEqual(hashlib.sha256((PRIVATE_FIXTURES / filename).read_bytes()).hexdigest(), spec["sha256"])
+                    fields, debug = self._private_rec_with_debug(filename, jpeg_variant=variant)
+                    self.assertEqual({k: fields.get(k) for k in spec["expected"]}, spec["expected"])
+                    self.assertEqual(fields.get("true_lamp"), lamp)
+                    if variant:
+                        self.assertEqual(debug["width"], variant[0])
+                    if percent_bounds:
+                        self.assertEqual(debug["lampProbe"]["curvePanel"], "ASSIST")
+                        self.assertTrue(debug["lampProbe"]["sourceEnd"])
+                        self.assertLessEqual(percent_bounds[0], debug["lampProbe"]["exactGaugePct"])
+                        self.assertLessEqual(debug["lampProbe"]["exactGaugePct"], percent_bounds[1])
+        finally:
+            self.page.set_viewport_size(old_viewport)
+
+    def test_single_glyph_title_uses_artist_and_safe_corroboration(self):
+        goldens = json.loads(PRIVATE_EXPECTATIONS.read_text(encoding="utf-8"))
+        name = "I-1P.jpg"
+        case = goldens[name]
+        self.assertEqual(hashlib.sha256((PRIVATE_FIXTURES / name).read_bytes()).hexdigest(), case["sha256"])
+        for variant in ((1440,.85),(1200,.85),(1080,.85),(1280,.62)):
+            with self.subTest(variant=variant):
+                fields, debug = self._private_rec_with_debug(name, jpeg_variant=variant)
+                self.assertEqual({key:fields.get(key) for key in case["expected"]},case["expected"])
+                proof=debug.get("shortTitleProof") or {}
+                self.assertEqual(proof.get("difficulty"),"HYPER")
+                self.assertEqual([r["song_key"] for r in proof["candidates"]],["i_chroma"])
+                self.assertGreaterEqual(proof.get("artistMatched",0),1)
+                self.assertTrue(proof["titleGlyph"]["evidence"])
+        fields,_=self._private_rec_with_debug(name,jpeg_variant=(960,.78))
+        self.assertFalse(fields.get("success"),"An unverified option/result anchor cannot be guessed")
+        self.page.evaluate("""() => {
+          const geo=window.IIDXChartGeometry;
+          window.restoreShortTitleArtistTest=geo.locate;
+          geo.locate=(...args)=>{
+            const fit=window.restoreShortTitleArtistTest(...args);
+            const c=fit?.crops?.artist?.canvas;
+            if(c){
+              const ctx=c.getContext('2d');ctx.resetTransform();ctx.fillStyle='#171627';
+              ctx.fillRect(0,0,c.width,c.height);
+            }
+            return fit;
+          };
+        }""")
+        try:
+            r,d=self._private_rec_with_debug(name,jpeg_variant=(1200,.85))
+            self.assertEqual(r.get("ex_score"),2710)
+            self.assertFalse(r.get("success"),"Matching NOTES and a thin stroke without separate artist evidence are not enough")
+            proof=d.get("shortTitleProof") or {}
+            self.assertEqual(proof.get("notesRead"),[2382])
+            self.assertEqual(proof.get("candidates"),[])
+            self.assertNotEqual(r.get("song_key"),"_candykd")
+        finally:
+            self.page.evaluate("() => {window.IIDXChartGeometry.locate=window.restoreShortTitleArtistTest; delete window.restoreShortTitleArtistTest;}")
+
+    def test_reviewed_phone_resizes_preserve_fields_and_submission_gates(self):
+        fixtures=json.loads(Path(__file__).with_name("web_ocr_resize_cases.json").read_text())
+        for filename,case in fixtures.items():
+            path=PRIVATE_FIXTURES/filename
+            self.assertTrue(path.is_file(),f"Required private fixture missing: {path}")
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),case["sha256"])
+            for width in case["widths"]:
+                with self.subTest(fixture=filename,width=width):
+                    result=self.page.evaluate("""async ([name,width])=>{
+                      const src=await(await fetch('/private-ocr-fixtures/'+encodeURIComponent(name))).blob();
+                      let jpeg=src;
+                      if(width){
+                        const bitmap=await createImageBitmap(src), c=document.createElement("canvas");
+                        c.width=width;c.height=Math.round(bitmap.height*width/bitmap.width);
+                        c.getContext("2d").drawImage(bitmap,0,0,c.width,c.height);bitmap.close();
+                        jpeg=await new Promise(fn=>c.toBlob(fn,"image/jpeg",.85));c.width=c.height=0;
+                      }
+                      return recognizeIIDXLocally(await compressImageForUpload(new File([jpeg],name,{type:"image/jpeg"}),1440,.85));
+                    }""",[filename,width])
+                    self.assertEqual({k:result.get(k) for k in case["expected"]},case["expected"])
+
+    def test_photo_batch_recovers_from_stalled_worker_and_uncertain_save(self):
+        self.page.evaluate('switchTab("tab-scanner")')
+        self.page.clock.install()
+        posts = []
+        pending_scores = []
+
+        def mock_scores(route):
+            if route.request.method == "POST":
+                post = route.request.post_data_json
+                posts.append(post)
+                if post["song_key"] == "hypecore":
+                    pending_scores.append(route)
+                    return
+                route.fulfill(status=200, json={"success": True, "score_id": len(posts)})
+            else:
+                route.fulfill(status=200, json={"scores": []})
+
+        self.page.route("**/api/scores", mock_scores)
+        self.page.evaluate(
+            """async () => {
+              window.batchProbes={workerCreates:0,workerTerminates:0,blocked:false,scanCount:0};
+              const p=window.batchProbes, create=window.Tesseract.createWorker;
+              window.Tesseract.createWorker=async (...args)=>{
+                p.workerCreates++;
+                const w=await create(...args);
+                const read=w.recognize, terminate=w.terminate;
+                w.recognize=(...args)=>{
+                  if(p.scanCount===2){p.blocked=true;return new Promise(()=>{});}
+                  return read(...args);
+                };
+                w.terminate=(...args)=>{p.workerTerminates++;return terminate(...args);};
+                return w;
+              };
+              const read=window.recognizeIIDXLocally;
+              window.recognizeIIDXLocally=(...args)=>{p.scanCount++;return read(...args);};
+              const blob=async name=>{
+                const response=await fetch('/private-ocr-fixtures/'+encodeURIComponent(name));
+                if(!response.ok)throw Error(name);
+                return await response.blob();
+              };
+              const [go,npc,hype,i]=await Promise.all([
+                blob('Go-Beyond-1P-Assist-Lamp.jpg'),blob('NPC-World-1P.jpg'),
+                blob('Hype-The-Core-1P.jpg'),blob('I-1P.jpg')
+              ]);
+              const f=(b,n)=>new File([b],n,{type:b.type||'image/jpeg'});
+              window.runPhotoBatch=handleBatchImageUpload([
+                f(go,'01-go.jpg'),f(npc,'02-stalled.jpg'),f(go,'03-duplicate.jpg'),
+                new File([new Uint8Array([137,80,78,71,13,10,26,10,0,0])],'04-invalid.png',{type:'image/png'}),
+                f(hype,'05-unknown.jpg'),f(i,'06-later.jpg')
+              ]);
+            }"""
+        )
+        try:
+            self.page.wait_for_function("window.batchProbes.blocked", timeout=45000)
+            self.assertEqual([p["song_key"] for p in posts], ["gobeyond"])
+            self.assertIn("第 2 张", self.page.locator("#scanner-batch-summary").inner_text())
+            self.page.clock.fast_forward(76_000)
+            self.page.wait_for_function("document.querySelector('#scanner-batch-summary').textContent.includes('等待保存回执') && document.querySelector('#scanner-batch-summary').textContent.includes('第 5 张')",timeout=45000)
+            self.assertTrue(self.page.locator("#batch-skip-photo").is_disabled())
+            self.page.clock.fast_forward(22_000)
+            self.page.evaluate("window.runPhotoBatch")
+            stats = self.page.evaluate("window.batchProbes")
+            self.assertGreaterEqual(stats["workerCreates"], 2)
+            self.assertGreaterEqual(stats["workerTerminates"], 1)
+            self.assertEqual([p["song_key"] for p in posts], ["gobeyond", "hypecore", "i_chroma"])
+            cards = self.page.locator("#scanner-batch-list > .result-card")
+            self.assertEqual(cards.count(), 6)
+            self.assertEqual(cards.evaluate_all("xs=>xs.map(x=>x.dataset.batchPhotoIndex)"), list("123456"))
+            self.assertIn("A-CLEAR", cards.nth(0).inner_text())
+            self.assertIn("超时", cards.nth(1).inner_text())
+            self.assertIn("重复照片", cards.nth(2).inner_text())
+            self.assertIn("无法解码", cards.nth(3).inner_text())
+            self.assertIn("保存结果未知", cards.nth(4).inner_text())
+            self.assertIn("FAILED", cards.nth(5).inner_text())
+            self.assertEqual(cards.nth(4).get_by_role("button", name="核对后重试此图").count(),1)
+            self.assertNotIn("重复照片",cards.nth(4).inner_text())
+            self.assertIn("处理 6 / 6 张", self.page.locator("#scanner-batch-summary").inner_text())
+            self.assertIn("成功存入 2 首", self.page.locator("#scanner-batch-summary").inner_text())
+        finally:
+            for route in pending_scores:
+                try:
+                    route.abort()
+                except Exception:
+                    pass
+            self.page.unroute("**/api/scores",mock_scores)
+            self.page.reload(wait_until="domcontentloaded")
+
+    def test_photo_batch_dedup_separates_failed_saved_and_uncertain_across_batches(self):
+        self.page.reload(wait_until="domcontentloaded")
+        posts=[]
+        status={"next":"ok"}
+        def mock(route):
+            if route.request.method!="POST":
+                return route.fulfill(json={})
+            posts.append(route.request.post_data_json)
+            if status["next"]=="bad":
+                return route.fulfill(status=422,json={"detail":[{"loc":["body","score"],"msg":"invalid"}]})
+            if status["next"]=="unknown":
+                return route.fulfill(status=500,json={"detail":"Lost receipt"})
+            return route.fulfill(json={"success":True,"score_id":9})
+        self.page.route("**/api/scores",mock)
+        setup="""() => {
+          switchTab("tab-scanner");
+          window.dedupProbe={mode:"miss", scans:0, loads:0};
+          window.prepareIIDXPhotoRecognition=async()=>{};
+          window.compressImageForUpload=async f=>{
+            dedupProbe.loads++;
+            if(dedupProbe.mode==="decode")throw Error("解码失败（模拟）");
+            return f;
+          };
+          window.recognizeIIDXLocally=async()=>{
+            dedupProbe.scans++;
+            return dedupProbe.mode==="miss"?{success:false}:{
+              success:true,is_battle:true,song_key:"gobeyond",title:"Go Beyond!!",ex_score:2283
+            };
+          };
+          window.runDedupe=(mode,items)=>{
+            dedupProbe.mode=mode;
+            const blob=m=>new File([new Uint8Array([137,80,78,71,13,10,26,10,m])],
+              "same-name.png",{type:"image/png",lastModified:1});
+            return handleBatchImageUpload(items.map(blob));
+          };
+        }"""
+        run=lambda mode,items:self.page.evaluate("([m,x])=>window.runDedupe(m,x)",[mode,items])
+        summary=self.page.locator("#scanner-batch-summary")
+        cards=self.page.locator("#scanner-batch-list > .result-card")
+        try:
+            self.page.evaluate(setup)
+            run("miss",[1,1,2])
+            self.assertEqual(self.page.evaluate("dedupProbe.scans"),2)
+            self.assertIn("重复照片 1 张",summary.inner_text())
+            self.assertEqual(len(posts),0)
+            run("decode",[1])
+            self.assertIn("解码失败",cards.nth(0).inner_text())
+            run("ok",[1,1,2])
+            self.assertEqual(len(posts),2)  # same name, size and mtime; different bytes
+            self.assertIn("重复照片 1 张",summary.inner_text())
+            self.page.evaluate("clearBatchScanResults()")
+            run("ok",[1,2])
+            self.assertEqual(len(posts),2)
+            self.assertIn("重复照片 2 张",summary.inner_text())
+            cards.nth(0).get_by_role("button",name="重新识别（不保存）").evaluate("button => button.click()")
+            self.page.locator("[data-photo-preview-state=complete]").wait_for()
+            self.assertIn("EX 2283",cards.nth(0).inner_text())
+            self.assertEqual(len(posts),2)
+            status["next"]="bad"
+            run("ok",[3])
+            self.assertIn("本次成绩未提交",cards.nth(0).inner_text())
+            status["next"]="unknown"
+            run("ok",[3,4])
+            self.assertEqual(len(posts),5)
+            run("ok",[3,4])
+            self.assertEqual(len(posts),5)
+            self.assertNotIn("重复照片",summary.inner_text())
+            self.assertIn("保存结果未知 2 张",summary.inner_text())
+            self.page.reload(wait_until="domcontentloaded")
+            self.page.evaluate(setup)
+            status["next"]="ok"
+            run("ok",[3,1,4])
+            self.assertEqual(len(posts),5)
+            self.assertIn("重复照片 1 张",summary.inner_text())
+            self.assertIn("保存结果未知 2 张",summary.inner_text())
+            self.page.once("dialog",lambda dialog:dialog.dismiss())
+            cards.nth(0).get_by_role("button",name="核对后重试此图").click()
+            self.assertEqual(len(posts),5)
+            self.page.once("dialog",lambda dialog:dialog.accept())
+            cards.nth(0).get_by_role("button",name="核对后重试此图").click()
+            self.page.wait_for_function("document.querySelector('#scanner-batch-summary').textContent.includes('成功存入 1 首')")
+            self.assertEqual(len(posts),6)
+            run("ok",[3,4])
+            self.assertEqual(len(posts),6)
+            self.assertIn("保存结果未知 1 张",summary.inner_text())
+        finally:
+            self.page.unroute("**/api/scores",mock)
+            self.page.evaluate("sessionStorage.clear()")
+            self.page.reload(wait_until="domcontentloaded")
+
+    def test_photo_batch_model_wait_is_separate_and_inflight_is_reused(self):
+        self.page.reload(wait_until="domcontentloaded")
+        self.page.clock.install()
+        self.page.evaluate("""async () => {
+          switchTab("tab-scanner");
+          window.modelProbe={starts:0,release:null,lang:null};
+          const real=Tesseract.createWorker;
+          Tesseract.createWorker=async (lang,mode,options)=>{
+            if(lang==="eng"){
+              window.modelProbe.starts++;
+              options.logger({status:"loading language traineddata",progress:0});
+              await new Promise(resolve=>window.modelProbe.release=resolve);
+            }
+            return real(lang,mode,options);
+          };
+          const grab=async (name,n)=>new File([await(await fetch('/private-ocr-fixtures/'+name)).blob()],n,{type:"image/jpeg"});
+          const go=await grab('Go-Beyond-1P-Assist-Lamp.jpg','1.jpg');
+          const i=await grab('I-1P.jpg','2.jpg');
+          window.modelBatch=handleBatchImageUpload([go,i]);
+        }""")
+        try:
+            self.page.wait_for_function("Boolean(window.modelProbe.release)")
+            self.assertIn("读取语言模型（缓存或下载） · 英文", self.page.locator("#scanner-batch-summary").inner_text())
+            self.page.clock.fast_forward(76_000)
+            self.assertIn("开始前", self.page.locator("#scanner-batch-summary").inner_text())
+            self.assertTrue(self.page.locator("#batch-skip-photo").is_disabled())
+            self.page.clock.fast_forward(31_000)
+            self.page.evaluate("window.modelBatch")
+            cards=self.page.locator("#scanner-batch-list > .result-card")
+            self.assertEqual(cards.count(),0)
+            summary=self.page.locator("#scanner-batch-summary").inner_text()
+            self.assertIn("模型加载超时（105 秒）",summary)
+            self.assertIn("读取语言模型",summary)
+            self.assertIn("这批照片都未提交",summary)
+            self.assertIn("重试 2 张未提交照片",summary)
+            self.assertEqual(self.page.evaluate("window.modelProbe.starts"),1)
+            self.page.locator("#batch-retry-not-sent").click()
+            self.page.wait_for_function("document.querySelector('#scanner-batch-summary').textContent.includes('开始前')")
+            self.assertEqual(self.page.evaluate("window.modelProbe.starts"),1)
+            self.page.locator("#batch-stop-photos").click()
+            self.page.wait_for_function("document.querySelector('#scanner-batch-summary').textContent.includes('已停止')")
+            self.assertEqual(cards.count(),0)
+            self.assertIn("处理 0 / 2 张",self.page.locator("#scanner-batch-summary").inner_text())
+
+        finally:
+            self.page.evaluate("window.modelProbe.release?.()")
+            self.page.reload(wait_until="domcontentloaded")
+
+    def test_photo_batch_picker_snapshot_skip_and_stop_never_send_late_result(self):
+        self.page.evaluate('switchTab("tab-scanner")')
+        calls = []
+        def no_write(route):
+            if route.request.method=="POST":
+                calls.append(route.request.post_data_json)
+            route.fulfill(status=200,json={})
+        self.page.route("**/api/scores",no_write)
+        try:
+            self.page.evaluate(
+                """() => {
+                  const bytes=[137,80,78,71,13,10,26,10];
+                  window.batchProbe={step:0,signal:null,finish:[]};
+                  window.recognizeIIDXLocally=(_,progress,_crops,_recover,signal)=>{
+                    const b=window.batchProbe;b.step++;b.signal=signal;
+                    progress(null,'测试中：识别曲名');
+                    return new Promise(resolve=>{b.finish.push(resolve);});
+                  };
+                  window.batchMockRun=handleBatchImageUpload([1,2,3].map(n=>new File(
+                     [new Uint8Array([...bytes,n])],`photo-${n}.png`,{type:'image/png'}
+                  )));
+                }"""
+            )
+            self.page.wait_for_function("window.batchProbe.step===1")
+            self.page.locator("#batch-skip-photo").click()
+            self.page.wait_for_function("window.batchProbe.step===2")
+            self.page.locator("#batch-stop-photos").click()
+            self.page.evaluate("window.batchMockRun")
+            self.page.evaluate("window.batchProbe.finish.forEach(resolve=>resolve({success:true,is_battle:true,ex_score:1234,song_key:'late'}))")
+            self.assertEqual(calls, [])
+            self.assertIn("已停止", self.page.locator("#scanner-batch-summary").inner_text())
+            self.assertIn("处理 2 / 3 张", self.page.locator("#scanner-batch-summary").inner_text())
+            self.assertIn("重试 3 张未提交照片", self.page.locator("#batch-retry-not-sent").inner_text())
+        finally:
+            self.page.unroute("**/api/scores",no_write)
+            self.page.reload(wait_until="domcontentloaded")
+
+    def test_photo_batch_webkit_draw_exception_falls_back_and_detached_file_is_clear(self):
+        self.page.evaluate('switchTab("tab-scanner")')
+        posts = []
+        def mock_scores(route):
+            if route.request.method == "POST":
+                posts.append(route.request.post_data_json)
+            route.fulfill(status=200,json={"success": True, "score_id": 1})
+        self.page.route("**/api/scores",mock_scores)
+        try:
+            self.page.evaluate(
+                """async () => {
+                  const img=await (await fetch('/private-ocr-fixtures/Go-Ahead-Web-Result-Crop.png')).blob();
+                  const file=new File([img],'valid.png',{type:'image/png'});
+                  const unavailable=new File([img],'unavailable.png',{type:'image/png'});
+                  unavailable.arrayBuffer=()=>Promise.reject(new DOMException('detached handle','InvalidStateError'));
+                  const reader=FileReader.prototype.readAsArrayBuffer;
+                  const draw=CanvasRenderingContext2D.prototype.drawImage;
+                  window.pngProbe={throws:0,readFailure:0};
+                  FileReader.prototype.readAsArrayBuffer=function(source){
+                    if(source===unavailable){
+                      window.pngProbe.readFailure++;
+                      throw new DOMException('detached handle','InvalidStateError');
+                    }
+                    return reader.call(this,source);
+                  };
+                  CanvasRenderingContext2D.prototype.drawImage=function(image,...args){
+                    if(image instanceof HTMLImageElement&&image.naturalWidth===826&&window.pngProbe.throws===0){
+                      window.pngProbe.throws++;
+                      throw new DOMException('The object is in an invalid state.','InvalidStateError');
+                    }
+                    return draw.call(this,image,...args);
+                  };
+                  try{await handleBatchImageUpload([file,unavailable]);}
+                  finally {
+                    FileReader.prototype.readAsArrayBuffer=reader;
+                    CanvasRenderingContext2D.prototype.drawImage=draw;
+                  }
+                }"""
+            )
+            self.assertEqual(self.page.evaluate("window.pngProbe"), {"throws":1,"readFailure":1})
+            self.assertEqual([(r["song_key"],r["score"],r["true_lamp"]) for r in posts],[("goahead",1836,"E-CLEAR")])
+            cards=self.page.locator("#scanner-batch-list > .result-card")
+            self.assertEqual(cards.count(),2)
+            self.assertIn("未读取到完整",cards.nth(1).inner_text())
+            self.assertEqual(cards.nth(1).locator("img").count(),0)
+            self.assertIn("处理 2 / 2 张",self.page.locator("#scanner-batch-summary").inner_text())
+        finally:
+            self.page.unroute("**/api/scores",mock_scores)
+            self.page.reload(wait_until="domcontentloaded")
 
     def test_goahead_uses_white_rim(self):
         rec, debug = self._private_rec_with_debug("Go-Ahead-Web-Result-Crop.png")
@@ -185,6 +647,56 @@ class TestWebLocalRecognition(unittest.TestCase):
         })""")
         self.assertIn("EX 与判定校验不符", detail)
         self.assertIn("EX 3555 · PGREAT 1457 · GREAT 640 · OCR ", detail)
+
+    def test_photo_batch_mobile_debug_draws_only_open_result(self):
+        page=self.page
+        old_viewport=page.viewport_size
+        def auth(route):
+            route.fulfill(json={"authenticated":True,"user":{"id":12,"is_admin":True}})
+        def write_disabled(route):
+            route.fulfill(json={"success":True,"score_id":1})
+        page.route("**/api/auth/me",auth)
+        page.route("**/api/scores",write_disabled)
+        try:
+            page.set_viewport_size({"width":390,"height":844})
+            page.evaluate(
+                """async () => {
+                  switchTab("tab-scanner");
+                  if(typeof refreshOcrDebugRole==="function")await refreshOcrDebugRole();
+                  setOcrCropDebug(true);
+                  const files=[];
+                  for(const name of ['Go-Beyond-1P-Assist-Lamp.jpg','NPC-World-1P.jpg']){
+                    const resp=await fetch('/private-ocr-fixtures/'+name);
+                    if(!resp.ok)throw Error(name);
+                    const b=await resp.blob();files.push(new File([b],name,{type:b.type}));
+                  }
+                  await handleBatchImageUpload(files);
+                }"""
+            )
+            results=page.locator("#scanner-batch-list details.ocr-batch-debug-lazy")
+            photos=page.locator("#scanner-batch-list .ocr-crop-debug-frame img")
+            self.assertEqual(results.count(),2)
+            self.assertEqual(photos.count(),0)
+            results.nth(0).locator("summary").click()
+            page.wait_for_function("document.querySelectorAll('#scanner-batch-list .ocr-crop-debug-frame img').length===1")
+            count0=results.nth(0).locator("[data-crop]").count()
+            self.assertGreater(count0,0)
+            results.nth(1).locator("summary").click()
+            page.wait_for_function("document.querySelectorAll('#scanner-batch-list .ocr-crop-debug-frame img').length===1 && !document.querySelector('#scanner-batch-list details.ocr-batch-debug-lazy').open")
+            self.assertEqual(results.nth(0).locator("[data-crop]").count(),0)
+            self.assertGreater(results.nth(1).locator("[data-crop]").count(),0)
+            results.nth(0).locator("summary").click()
+            page.wait_for_function("""() => {
+              const rows=document.querySelectorAll('#scanner-batch-list details.ocr-batch-debug-lazy');
+              return rows[0]?.querySelector('[data-crop]') && !rows[1]?.open;
+            }""")
+            self.assertEqual(results.nth(0).locator("[data-crop]").count(),count0)
+            self.assertEqual(photos.count(),1)
+        finally:
+            page.unroute("**/api/auth/me",auth)
+            page.unroute("**/api/scores",write_disabled)
+            page.set_viewport_size(old_viewport)
+            page.reload(wait_until="domcontentloaded")
 
     def test_photo_crop_debug_requires_verified_admin(self):
         pattern = "**/api/auth/me"

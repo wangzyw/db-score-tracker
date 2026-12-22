@@ -1,0 +1,202 @@
+{
+  "Beautiful-Angel-Photo-Variants.jpg": {
+    "sha256": "1474fcf08f2616f530f169c80f812fe47ca3498c3136eff8bd0e2ac9aaffcc74",
+    "widths": [
+      1440
+    ],
+    "expected": {
+      "success": true,
+      "song_key": "btyangel",
+      "title": "BEAUTIFUL ANGEL",
+      "difficulty": "ANOTHER",
+      "notes": 2508,
+      "is_battle": true,
+      "battle_type": "DBM",
+      "mirror_type": "OFF/MIR",
+      "has_ascr": true,
+      "displayed_lamp": "A-CLEAR",
+      "true_lamp": "A-CLEAR",
+      "ex_score": 3170,
+      "pgreat": 1295,
+      "great": 580,
+      "good": 416,
+      "bad": 42,
+      "poor": 125,
+      "fast": 410,
+      "slow": 586,
+      "combo_break": 101
+    }
+  },
+  "Idola-Photo-Variants.jpg": {
+    "sha256": "14bfb61b20026d08d92a817f408fbdc9fc5c6707ef5217849881a3bcbed65cdb",
+    "widths": [
+      1080
+    ],
+    "expected": {
+      "success": true,
+      "song_key": "idola",
+      "title": "Idola",
+      "difficulty": "HYPER",
+      "notes": 2362,
+      "is_battle": true,
+      "battle_type": "DBM",
+      "mirror_type": "OFF/MIR",
+      "has_ascr": true,
+      "displayed_lamp": "A-CLEAR",
+      "true_lamp": "E-CLEAR",
+      "ex_score": 3209,
+      "pgreat": 1319,
+      "great": 571,
+      "good": 317,
+      "bad": 23,
+      "poor": 94,
+      "fast": 519,
+      "slow": 369,
+      "combo_break": 77
+    }
+  },
+  "HEISEI-Photo-Variants.jpg": {
+    "sha256": "92e8db3c353f970e76add818f1f0d55523a534529fc41b4ea30a47e9be64b0b1",
+    "widths": [
+      1080
+    ],
+    "expected": {
+      "success": true,
+      "song_key": "heisei",
+      "title": "HEISEI",
+      "difficulty": "HYPER",
+      "notes": 1984,
+      "is_battle": true,
+      "battle_type": "DBM",
+      "mirror_type": "OFF/MIR",
+      "has_ascr": true,
+      "displayed_lamp": "FAILED",
+      "true_lamp": "FAILED",
+      "ex_score": 2649,
+      "pgreat": 1083,
+      "great": 483,
+      "good": 270,
+      "bad": 36,
+      "poor": 89,
+      "fast": 412,
+      "slow": 341,
+      "combo_break": 95
+    }
+  },
+  "GAIA-Photo-Variants.jpg": {
+    "sha256": "4e8a11a16d2bab7de29e0a5217e18c6f4acd752200b4e12240751bff1aacc5ef",
+    "widths": [
+      0,
+      1440,
+      1200,
+      1080
+    ],
+    "expected": {
+      "success": true,
+      "song_key": "gaia",
+      "title": "GAIA",
+      "difficulty": "HYPER",
+      "notes": 2298,
+      "is_battle": true,
+      "battle_type": "DBM",
+      "mirror_type": "OFF/MIR",
+      "has_ascr": true,
+      "displayed_lamp": "FAILED",
+      "true_lamp": "FAILED",
+      "ex_score": 2604,
+      "pgreat": 1001,
+      "great": 602,
+      "good": 487,
+      "bad": 59,
+      "poor": 106,
+      "fast": 454,
+      "slow": 635,
+      "combo_break": 118
+    }
+  },
+  "Absolute-Evil-Photo-Variants.jpg": {
+    "sha256": "623b742c276007b4c3d01647a2af9c5897af7a308cd2d6074ce6f997b6190e5d",
+    "widths": [
+      1200
+    ],
+    "expected": {
+      "success": true,
+      "song_key": "absoevil",
+      "title": "ABSOLUTE EVIL",
+      "difficulty": "HYPER",
+      "notes": 2272,
+      "is_battle": true,
+      "battle_type": "DBM",
+      "mirror_type": "OFF/MIR",
+      "has_ascr": true,
+      "displayed_lamp": "A-CLEAR",
+      "true_lamp": "E-CLEAR",
+      "ex_score": 3064,
+      "pgreat": 1253,
+      "great": 558,
+      "good": 240,
+      "bad": 27,
+      "poor": 60,
+      "fast": 541,
+      "slow": 257,
+      "combo_break": 67
+    }
+  },
+  "Dances-Snow-Fairies-Photo-Variants.jpg": {
+    "sha256": "393da7d4e1f2dd7fe2f0e51e63d52320120cd6f4a6e2f35db03da10a6f904898",
+    "widths": [
+      1080
+    ],
+    "expected": {
+      "success": true,
+      "song_key": "dancwith",
+      "title": "Dances with Snow Fairies",
+      "difficulty": "HYPER",
+      "notes": 2330,
+      "is_battle": true,
+      "battle_type": "DBM",
+      "mirror_type": "OFF/MIR",
+      "has_ascr": true,
+      "displayed_lamp": "A-CLEAR",
+      "true_lamp": "E-CLEAR",
+      "ex_score": 2749,
+      "pgreat": 1064,
+      "great": 621,
+      "good": 448,
+      "bad": 18,
+      "poor": 83,
+      "fast": 622,
+      "slow": 447,
+      "combo_break": 73
+    }
+  },
+  "Ishin-Zenshin-1P-Left-Clip.jpg": {
+    "sha256": "0aece966765cde8495696afad3140282a9e682229863899f5e9f1118968da003",
+    "widths": [
+      1440,
+      1080
+    ],
+    "expected": {
+      "success": true,
+      "song_key": "_isnpyon",
+      "title": "異心前進♪ぴょんぴょんぴょん",
+      "difficulty": "ANOTHER",
+      "notes": 2520,
+      "is_battle": true,
+      "battle_type": "DBM",
+      "mirror_type": "OFF/MIR",
+      "has_ascr": true,
+      "displayed_lamp": "A-CLEAR",
+      "true_lamp": "E-CLEAR",
+      "ex_score": 3528,
+      "pgreat": 1447,
+      "great": 634,
+      "good": 290,
+      "bad": 12,
+      "poor": 69,
+      "fast": 377,
+      "slow": 547,
+      "combo_break": 55
+    }
+  }
+}

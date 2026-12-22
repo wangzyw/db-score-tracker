@@ -256,5 +256,183 @@
         "A-SCR"
       ]
     }
+  },
+  "Fantastic-Three-1P-Left-Clip.jpg": {
+    "sha256": "d075ed9f1849f25c8bb3e4f0cd67c4a2c5326038f20148ab8f44fa46fc114e50",
+    "source": "Original owner photo. The option tab and gauge are physically clipped at the left image edge. E-CLEAR is inferred from the visible red-zone endpoint, not copied from A-CLEAR printed in the result banner.",
+    "expected": {
+      "title": "FANTASTIC THREE",
+      "song_key": "fanthree",
+      "level": 10,
+      "difficulty": "HYPER",
+      "battle_type": "DBM",
+      "has_ascr": true,
+      "mirror_type": "OFF/MIR",
+      "displayed_lamp": "A-CLEAR",
+      "true_lamp": "E-CLEAR",
+      "ex_score": 2774,
+      "pgreat": 1109,
+      "great": 556,
+      "good": 383,
+      "bad": 13,
+      "poor": 77,
+      "fast": 449,
+      "slow": 490,
+      "combo_break": 60,
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "checksum_passed": true,
+      "options": [
+        "BATTLE",
+        "OFF/MIR",
+        "A-SCR"
+      ]
+    },
+    "player_side": "1P",
+    "requires_left_clipped_option_anchor": true
+  },
+  "Ishin-Zenshin-1P-Left-Clip.jpg": {
+    "sha256": "0aece966765cde8495696afad3140282a9e682229863899f5e9f1118968da003",
+    "source": "Original owner photo. The orange label is clipped at the left frame edge; BATTLE, OFF/MIR and A-SCR are printed. The rightmost gauge trace is at the top of the red area.",
+    "expected": {
+      "title": "異心前進♪ぴょんぴょんぴょん",
+      "song_key": "_isnpyon",
+      "level": 10,
+      "difficulty": "ANOTHER",
+      "battle_type": "DBM",
+      "has_ascr": true,
+      "mirror_type": "OFF/MIR",
+      "displayed_lamp": "A-CLEAR",
+      "true_lamp": "E-CLEAR",
+      "ex_score": 3528,
+      "pgreat": 1447,
+      "great": 634,
+      "good": 290,
+      "bad": 12,
+      "poor": 69,
+      "fast": 377,
+      "slow": 547,
+      "combo_break": 55,
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "checksum_passed": true,
+      "options": [
+        "BATTLE",
+        "OFF/MIR",
+        "A-SCR"
+      ]
+    },
+    "player_side": "1P",
+    "requires_left_clipped_option_anchor": true
+  },
+  "O-D-20-1P.jpg": {
+    "sha256": "0377cc78df3b5293df65ce105c57acd050da8245059140547b5d080b84e0f540",
+    "source": "Original unmodified owner photo from the earlier batch. The visible numbers confirm POOR 58 and FAST 295; the trace ends near the top of the red area.",
+    "expected": {
+      "title": "O/D*20",
+      "song_key": "o_d_20",
+      "level": 10,
+      "difficulty": "ANOTHER",
+      "battle_type": "DBM",
+      "has_ascr": true,
+      "mirror_type": "OFF/MIR",
+      "displayed_lamp": "A-CLEAR",
+      "true_lamp": "E-CLEAR",
+      "ex_score": 3008,
+      "pgreat": 1250,
+      "great": 508,
+      "good": 235,
+      "bad": 13,
+      "poor": 58,
+      "fast": 295,
+      "slow": 448,
+      "combo_break": 57,
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "checksum_passed": true,
+      "options": [
+        "BATTLE",
+        "OFF/MIR",
+        "A-SCR"
+      ]
+    },
+    "player_side": "1P"
+  },
+  "I-1P.jpg": {
+    "sha256": "694aaf1774794068140290b3efb164b862de63108e7dce2c15c64f69c99c0453",
+    "source": "Original unmodified owner photo from the earlier batch. The displayed title is the single letter I, with HYPER and 2382 BATTLE notes; the matched catalog uses SP H 1191 × 2. The notes assertion is on the matched catalog value, not the independent printed-digit OCR.",
+    "expected": {
+      "title": "I",
+      "song_key": "i_chroma",
+      "level": 10,
+      "difficulty": "HYPER",
+      "battle_type": "DBM",
+      "has_ascr": true,
+      "mirror_type": "OFF/MIR",
+      "displayed_lamp": "FAILED",
+      "true_lamp": "FAILED",
+      "ex_score": 2710,
+      "pgreat": 1036,
+      "great": 638,
+      "good": 510,
+      "bad": 36,
+      "poor": 96,
+      "fast": 591,
+      "slow": 557,
+      "combo_break": 96,
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "checksum_passed": true,
+      "options": [
+        "BATTLE",
+        "OFF/MIR",
+        "A-SCR"
+      ],
+      "notes": 2382
+    },
+    "player_side": "1P"
+  },
+  "Go-Beyond-1P-Assist-Lamp.jpg": {
+    "sha256": "65891e3565b7515170e318668851180e2e234c8dcccfd4fdaa212acbd288f5f4",
+    "source": "Original user photo (1280×960). Physical gauge right-side end y122 is above its ASSIST 60% divider y151, but below the location of the 79% threshold (approximately y109). Measured proportion about 73%; expected display and inferred lamp both A-CLEAR.",
+    "expected": {
+      "title": "Go Beyond!!",
+      "song_key": "gobeyond",
+      "level": 10,
+      "difficulty": "HYPER",
+      "battle_type": "DBM",
+      "has_ascr": true,
+      "mirror_type": "OFF/MIR",
+      "displayed_lamp": "A-CLEAR",
+      "true_lamp": "A-CLEAR",
+      "ex_score": 2283,
+      "pgreat": 980,
+      "great": 323,
+      "good": 207,
+      "bad": 34,
+      "poor": 79,
+      "fast": 228,
+      "slow": 302,
+      "combo_break": 82,
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "checksum_passed": true,
+      "options": [
+        "BATTLE",
+        "OFF/MIR",
+        "A-SCR"
+      ]
+    },
+    "player_side": "1P",
+    "gauge_curve_panel": "ASSIST",
+    "gauge_percent_range": [
+      71,
+      75
+    ]
   }
 }
