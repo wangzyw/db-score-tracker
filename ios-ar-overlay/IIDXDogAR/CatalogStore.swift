@@ -10,6 +10,7 @@ enum BattleOverlayMode: String, CaseIterable, Identifiable {
 struct SongEntry {
     let key: String
     let title: String
+    let characters: [Character]
     let normalizedTitle: String
     let inAC: Bool
     let levels: [String:Int] // Battle doubles an SP chart, not the DP chart.
@@ -48,6 +49,12 @@ final class CatalogStore: ObservableObject {
     @Published var chartMetaCount: Int = 0
 
     private var songs: [SongEntry] = []
+    private var exactTitleIndices: [String:[Int]] = [:]
+    // Arrays retain catalog order and do not discard normalized-key collisions.
+    private func replaceSongsLocked(_ rows: [SongEntry]) {
+        songs = rows
+        exactTitleIndices = Dictionary(grouping: rows.indices, by: { rows[$0].normalizedTitle })
+    }
     private var metaMap: [String: ChartMeta] = [:]
     private let lock = NSLock()
 
@@ -209,7 +216,7 @@ final class CatalogStore: ObservableObject {
     private func commitSyncedData(newSongs: [SongEntry], newMeta: [String: ChartMeta]) -> (Int, Int) {
         lock.lock()
         defer { lock.unlock() }
-        if !newSongs.isEmpty { songs = newSongs }
+        if !newSongs.isEmpty { replaceSongsLocked(newSongs) }
         if !newMeta.isEmpty { metaMap = newMeta }
         return (songs.count, metaMap.count)
     }
@@ -231,7 +238,7 @@ final class CatalogStore: ObservableObject {
         let parsed = Self.decodeCatalog(data)
         guard !parsed.isEmpty else { return false }
         lock.lock()
-        songs = parsed
+        replaceSongsLocked(parsed)
         lock.unlock()
         return true
     }
@@ -263,10 +270,12 @@ final class CatalogStore: ObservableObject {
                 levels[mapDiffKey(ck)] = level
             }
             guard !levels.isEmpty else { continue }
+            let normalized = normalizeTitle(title)
             out.append(SongEntry(
                 key: key,
                 title: title,
-                normalizedTitle: normalizeTitle(title),
+                characters: Array(normalized),
+                normalizedTitle: normalized,
                 inAC: inAC,
                 levels: levels
             ))
@@ -325,30 +334,37 @@ final class CatalogStore: ObservableObject {
         guard !q.isEmpty else { return nil }
 
         lock.lock()
+        let exact = exactTitleIndices[q]
         let snapSongs = songs
         let snapMeta = metaMap
         lock.unlock()
 
-        if q.count==1 {
-            let keys=Set(snapSongs.filter { $0.normalizedTitle==q && $0.levels[difficulty]==level }.map(\.key))
+        let chars = Array(q), length = chars.count
+        if (exactOnly || length == 1) && exact == nil { return nil }
+        if length==1 {
+            let keys=Set((exact ?? []).map { snapSongs[$0] }.filter { $0.levels[difficulty]==level }.map(\.key))
             guard keys.count==1 else { return nil }
         }
         var bestScore: Double = 0
         var bestSong: SongEntry?
 
-        for s in snapSongs {
+        // Best fuzzy score including the AC bonus is 195, below any exact (200).
+        for pos in 0..<(exact?.count ?? snapSongs.count) {
+            let s = snapSongs[exact?[pos] ?? pos]
             let t = s.normalizedTitle
-            if t.isEmpty || ((q.count == 1 || exactOnly) && (t != q || s.levels[difficulty] != level)) { continue }
+            if t.isEmpty || ((length == 1 || exactOnly) && (t != q || s.levels[difficulty] != level)) { continue }
 
             var sc: Double = 0
             if t == q {
                 sc = 200
-            } else if q.count >= 6 && t.hasPrefix(q) {
-                sc = 165 + min(20, Double(q.count))
-            } else if min(t.count, q.count) >= 5 && (t.contains(q) || q.contains(t)) {
+            } else if length >= 6 && t.hasPrefix(q) {
+                sc = 165 + min(20, Double(length))
+            } else if min(s.characters.count, length) >= 5 && (t.contains(q) || q.contains(t)) {
                 sc = 150
-            } else if abs(t.count - q.count) <= max(3, t.count / 3) {
-                let sim = Self.levenshteinSim(t, q)
+            } else if abs(s.characters.count - length) <= max(3, s.characters.count / 3) {
+                let longest = max(s.characters.count, length)
+                guard 100 * abs(s.characters.count-length) <= 28 * longest else { continue }
+                let sim = Self.levenshteinSim(s.characters, chars)
                 if sim >= 0.72 { sc = sim * 145 }
             }
             if sc <= 0 { continue }
@@ -373,8 +389,7 @@ final class CatalogStore: ObservableObject {
         return MatchedRow(songKey: song.key, title: song.title, difficulty: useDiff, lamp: lamp, tier: tier)
     }
 
-    private static func levenshteinSim(_ aStr: String, _ bStr: String) -> Double {
-        let a = Array(aStr), b = Array(bStr)
+    private static func levenshteinSim(_ a: [Character], _ b: [Character]) -> Double {
         let m = a.count, n = b.count
         if m == 0 || n == 0 { return 0 }
         var dp = Array(0...n)

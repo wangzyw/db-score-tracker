@@ -407,18 +407,34 @@ private struct LevelPlate {
             }
         }
         var winner = 0, first: Float = 0, second: Float = 0
+        var tenShift = 0, tenScore: Float = 0
         for pat in patterns {
             var score: Float = 0
             for (shift,total) in windows {
                 var dot: Float = 0
                 for (lo,hi) in pat.runs { dot += sums[hi+shift]-sums[lo+shift] }
-                score = max(score,(dot-pat.mean*total)/pat.norm)
+                let candidate = (dot-pat.mean*total)/pat.norm
+                if pat.value == 10 && candidate > tenScore { tenScore=candidate; tenShift=shift }
+                score = max(score,candidate)
             }
             if score > first { second=first; first=score; winner=pat.value }
             else if score>second { second=score }
         }
         guard first>120 else { return unknown }
         let margin = (first-second)/first
+        // Same dark-10 exception as OBS, but sample the AR plate's fitted
+        // translation, not absolute OBS coordinates. A separate tens stem
+        // and its dark gap are mandatory (a single rounded 0/8 is not 10).
+        if tenScore >= 0.82*first {
+            func sample(_ x:Int,_ y:Int)->Float { pixels[(16+y)*side+16+x+tenShift] }
+            let rim=[sample(3,-5),sample(9,-2),sample(9,2),sample(3,5),sample(-4,2),sample(-4,-2)]
+            let on = (rim.max() ?? 0)*0.64
+            if on >= 42, sample(-8,-2)>=on, sample(-8,2)>=on,
+               sample(-6,0)<on*0.50, sample(3,0)<on*0.50,
+               rim.filter({ $0>=on }).count>=5 {
+                return LevelPlate(difficulty:diff,level:10,confidence:max(margin,0.026))
+            }
+        }
         return LevelPlate(difficulty:diff,level:margin>0.025 ? winner : nil,confidence:margin)
     }
 }
@@ -643,7 +659,8 @@ private struct RowTracking {
             // A blocked/shaky camera may lose the projection for a few
             // frames. Hide what cannot be anchored, but don't forget the page
             // until sustained loss or actual screen-aligned list movement.
-            if now-lastSeen>0.18 { grid=nil }
+            let holdProjection = contentLocked || !identities.isEmpty
+            if now-lastSeen>(holdProjection ? 0.75 : 0.18) { grid=nil }
             if now-lastSeen>0.75 && (!anchor.isEmpty || contentLocked) { clearContent() }
             return false
         }
@@ -657,7 +674,9 @@ private struct RowTracking {
     mutating func note(_ signature:[Int:WheelSampling.Signature], slots:Set<Int>) -> Bool {
         if anchor.isEmpty { anchor=signature }
         var comparable=0, changed=0, hueChanges=0
-        var centerAgrees: Bool?
+        var centerAgrees: Bool?, topAgrees: Bool?
+        let topChart = visible.sorted().first { evidence[$0]?.confirmed == true && (votes[$0]?.count ?? 0)>=2 }
+        let held = contentLocked || !identities.isEmpty
         for (k,now) in signature {
             guard let old=anchor[k] else { continue }
             let overlap=old.covered.intersection(now.covered)
@@ -681,6 +700,7 @@ private struct RowTracking {
                     }}
                 }
                 if k==0 { centerAgrees=agreement }
+                if k==topChart { topAgrees=agreement }
                 if !agreement { changed+=1 }
             }
             if let before=old.hue, let after=now.hue, before != after { hueChanges+=1 }
@@ -688,18 +708,20 @@ private struct RowTracking {
         let suspect=(changed>=3 && changed*2>=comparable) || hueChanges>=3
         if suspect { mismatchFrames+=1 } else {
             mismatchFrames=0
-            if !contentLocked, !signature.isEmpty { latestAligned=signature }
+            if !held, !signature.isEmpty { latestAligned=signature }
         }
         // A stable selection has a verified visual anchor from the lock
         // itself, not the first blurrier frame. Slight lens/angle shifts
         // should not flush a page before the center/title actually moves.
-        let strongTurn = centerAgrees != true && changed>=5 && changed*3>=comparable*2
-        let threshold = contentLocked ? (strongTurn ? 3 : 5) : 2
+        // A matching top verified song reinforces the debounce; one
+        // unreadable or mismatched title never clears the page by itself.
+        let strongTurn = topAgrees != true && centerAgrees != true && changed>=5 && changed*3>=comparable*2
+        let threshold = held ? (strongTurn ? 3 : 5) : 2
         if mismatchFrames>=threshold {
             clearContent(); anchor=signature; visible=slots
             return false
         }
-        if !contentLocked && !suspect { visible=slots }
+        if !held && !suspect { visible=slots }
         return !suspect
     }
 
@@ -708,17 +730,21 @@ private struct RowTracking {
         for (k,badge) in badges {
             switch badge {
             case .knownNonChart:
+                if evidence[k]?.confirmed != true { evidence[k]=nil; votes[k]=nil }
                 absences[k]=min(2,(absences[k] ?? 0)+1)
                 if absences[k]==2 { evidence[k]=nil; votes[k]=nil }
             case .absent:
                 if evidence[k]?.confirmed != true {
+                    evidence[k]=nil; votes[k]=nil
                     absences[k]=min(2,(absences[k] ?? 0)+1)
                     if absences[k]==2 { evidence[k]=nil; votes[k]=nil }
                 }
             case .unknown:
+                if evidence[k]?.confirmed != true { evidence[k]=nil; votes[k]=nil }
                 absences[k]=0
             case .chart(let r):
                 absences[k]=0
+                if r.level == nil && evidence[k]?.confirmed != true { evidence[k]=nil; votes[k]=nil; continue }
                 if var old=evidence[k], old.agrees(r) {
                     if r.level != nil {
                         contraryNumber[k]=nil
@@ -746,14 +772,14 @@ private struct RowTracking {
 
     var scanTargets: [Int:PlateEvidence] {
         guard !contentLocked else { return [:] }
-        return evidence.filter { visible.contains($0.key) && $0.value.confirmed &&
+        return evidence.filter { visible.contains($0.key) && $0.value.level != nil && (absences[$0.key] ?? 0)==0 &&
                                  (votes[$0.key]?.count ?? 0)<2 }
     }
 
     mutating func reconcile(_ scan:[Int:AROverlayItem], captured:CFTimeInterval, now:CFTimeInterval) {
         guard grid != nil,!contentLocked,now-captured<=1.25 else { return }
         for (k,row) in scan {
-            guard visible.contains(k), let live=evidence[k], live.confirmed,live.since<=captured,
+            guard visible.contains(k), let live=evidence[k], (absences[k] ?? 0)==0, live.since<=captured,
                   live.difficulty==row.difficulty,live.level==row.level else { continue }
             if firstTitle == nil { firstTitle=now }
             if let previous=votes[k],previous.row.id==row.id {
@@ -767,22 +793,24 @@ private struct RowTracking {
 
     private mutating func finishIfReady(at now: CFTimeInterval) {
         guard visible.count>=5, visible.contains(0) else { return }
-        let confirmed=visible.filter { (votes[$0]?.count ?? 0)>=2 }
+        let confirmed=visible.filter { evidence[$0]?.confirmed == true && (votes[$0]?.count ?? 0)>=2 }
         let complete=visible.allSatisfy { (absences[$0] ?? 0)>=2 || confirmed.contains($0) }
         // A genuinely unreadable row (blur/occlusion) cannot prevent every
         // other row from appearing forever. Keep exact confirmed rows only,
-        // in one snapshot. No progressive publish, no extra OCR once locked.
+        // in one snapshot. Continue retries if incomplete, stop OCR when complete.
         let skipped=visible.filter { (absences[$0] ?? 0)>=2 }.count
-        let bounded=(firstTitle.map { now-$0>=1.15 } ?? false) &&
+        let bounded=(firstTitle.map { now-$0>=2.40 } ?? false) &&
                     confirmed.count>=max(4,(visible.count-skipped+1)*2/3)
         guard !confirmed.isEmpty && (complete || bounded) else { return }
-        identities=Dictionary(uniqueKeysWithValues:visible.compactMap { k in
-            guard let v=votes[k], v.count>=2, !v.row.lamp.isEmpty || !v.row.tier.isEmpty else { return nil }
+        let verified=Dictionary(uniqueKeysWithValues:visible.compactMap { k -> (Int, AROverlayItem)? in
+            guard confirmed.contains(k), let v=votes[k], !v.row.lamp.isEmpty || !v.row.tier.isEmpty else { return nil }
             return (k,v.row)
         })
+        if complete { identities=verified }
+        else { identities.merge(verified) { old,_ in old } }
         if !latestAligned.isEmpty { anchor=latestAligned }
         latestAligned.removeAll(keepingCapacity:true)
-        contentLocked=true
+        contentLocked=complete
     }
 }
 
@@ -1030,20 +1058,39 @@ final class ARCameraController: NSObject, ObservableObject, AVCaptureVideoDataOu
 
 private func scanWheelTitles(on pixelBuffer: CVPixelBuffer, mode: BattleOverlayMode,
                                sampling: WheelSampling, evidence: [Int:PlateEvidence], store: CatalogStore) -> [Int: AROverlayItem]? {
-        guard CVPixelBufferLockBaseAddress(pixelBuffer,.readOnly)==kCVReturnSuccess else { return nil }
-        // Normalize only confirmed title bands into a single Vision image.
-        // A lost/ambiguous badge, browser header and menu row are never OCR'd.
-        let band=54, width=420, height=54*15
+    guard var hits=scanWheelAtlas(on:pixelBuffer,mode:mode,sampling:sampling,evidence:evidence,store:store,enhanced:false) else { return nil }
+    // Contrast-normalized fallback only for rows missed by the primary pass.
+    let missing=evidence.filter { hits[$0.key]==nil }
+    if !missing.isEmpty, let fallback=scanWheelAtlas(on:pixelBuffer,mode:mode,sampling:sampling,evidence:missing,store:store,enhanced:true) {
+        hits.merge(fallback) { old,_ in old }
+    }
+    return hits
+}
+private func scanWheelAtlas(on pixelBuffer: CVPixelBuffer, mode: BattleOverlayMode,
+                               sampling: WheelSampling, evidence: [Int:PlateEvidence], store: CatalogStore, enhanced: Bool) -> [Int: AROverlayItem]? {
+    guard !evidence.isEmpty, CVPixelBufferLockBaseAddress(pixelBuffer,.readOnly)==kCVReturnSuccess else { return nil }
+        var context=Set(evidence.keys)
+        // Nearby rows provide OCR segmentation context only, never votes.
+        if context.count<=3 {
+            for k in evidence.keys { for delta in -2...2 where (-6...8).contains(k+delta) { context.insert(k+delta) } }
+        }
+        let slots=context.sorted()
+        let band=54, width=420, height=54*slots.count
         var atlas=[UInt8](repeating:0,count:width*height*4)
         if let base=CVPixelBufferGetBaseAddress(pixelBuffer)?.assumingMemoryBound(to:UInt8.self) {
-            for k in evidence.keys {
+            for (slot,k) in slots.enumerated() {
                 for y in 7..<47 {
                     let v=(CGFloat(y)-26.5)*0.018
                     for x in 0..<width {
                         let u=0.51+CGFloat(x)*0.015
                         guard let p=sampling.sample(base,k,u,v) else { continue }
-                        let idx=((k+6)*band*width+y*width+x)*4
-                        atlas[idx]=p[0];atlas[idx+1]=p[1];atlas[idx+2]=p[2];atlas[idx+3]=255
+                        let idx=(slot*band*width+y*width+x)*4
+                        if enhanced {
+                            let low=min(p[0],p[1],p[2]), high=max(p[0],p[1],p[2])
+                            let ink = max(0, min(255, (Int(low)-96)*4-Int(high-low)*2))
+                            atlas[idx]=UInt8(ink); atlas[idx+1]=UInt8(ink); atlas[idx+2]=UInt8(ink)
+                        } else {atlas[idx]=p[0];atlas[idx+1]=p[1];atlas[idx+2]=p[2]}
+                        atlas[idx+3]=255
                     }
                 }
             }
@@ -1057,8 +1104,8 @@ private func scanWheelTitles(on pixelBuffer: CVPixelBuffer, mode: BattleOverlayM
         let req=VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
         req.usesLanguageCorrection = false
-        req.recognitionLanguages = ["ja-JP","en-US"]
-        req.minimumTextHeight = 0.009
+        req.recognitionLanguages = enhanced ? ["en-US","ja-JP"] : ["ja-JP","en-US"]
+        req.minimumTextHeight = 7.3/Float(height)
         do { try VNImageRequestHandler(cgImage:image,orientation:.up,options:[:]).perform([req]) }
         catch { return nil }
         var hits=[Int:AROverlayItem]()
@@ -1066,23 +1113,26 @@ private func scanWheelTitles(on pixelBuffer: CVPixelBuffer, mode: BattleOverlayM
             let candidates=obs.topCandidates(4)
             guard let top=candidates.first else { continue }
             let y=(1-obs.boundingBox.midY)*CGFloat(height)
-            let k=Int(y/CGFloat(band))-6
+            let slot=Int(y/CGFloat(band))
+            guard slots.indices.contains(slot) else { continue }
+            let k=slots[slot]
             guard let plate=evidence[k], let level=plate.level, hits[k]==nil,
                   obs.boundingBox.height*CGFloat(height)<CGFloat(band)*0.88,
                   obs.boundingBox.minX<0.30 else { continue }
             let text=top.string.trimmingCharacters(in:.whitespacesAndNewlines)
             // Vision occasionally reports only the first letter of the
             // real title "AA". Before treating a single Latin glyph as an
-            // exact title, require it to be physically isolated in its row.
+            // exact title, require it to start at the first glyph position
+            // and have no adjacent right glyph. The left badge rim is not
+            // another letter, and real wide glyphs can exceed 1.19x height.
             if text.unicodeScalars.count == 1, let scalar=text.unicodeScalars.first,
                scalar.isASCII, CharacterSet.alphanumerics.contains(scalar) {
                 let rect=obs.boundingBox
                 let inkHeight=rect.height*CGFloat(height)
-                guard rect.width*CGFloat(width) <= 1.19*inkHeight else { continue }
-                let x0=Int((rect.minX*CGFloat(width)).rounded(.down))
+                guard rect.width*CGFloat(width) <= 1.65*inkHeight else { continue }
                 let x1=Int((rect.maxX*CGFloat(width)).rounded(.up))
-                let y0=max((k+6)*band+7,Int(((1-rect.maxY)*CGFloat(height)).rounded(.up))+2)
-                let y1=min((k+6)*band+47,Int(((1-rect.minY)*CGFloat(height)).rounded(.down))-2)
+                let y0=max(slot*band+7,Int(((1-rect.maxY)*CGFloat(height)).rounded(.up))+2)
+                let y1=min(slot*band+47,Int(((1-rect.minY)*CGFloat(height)).rounded(.down))-2)
                 if y1>y0 {
                     let extra=Int(inkHeight*0.98)
                     let pad=max(2,Int(inkHeight*0.12))
@@ -1101,7 +1151,7 @@ private func scanWheelTitles(on pixelBuffer: CVPixelBuffer, mode: BattleOverlayM
                         }
                         return seen >= max(3,Int(inkHeight*0.19))
                     }
-                    if nearbyInk(x0-extra,x0-pad) || nearbyInk(x1+pad,x1+extra) { continue }
+                    if rect.minX > 0.145 || nearbyInk(x1+pad,x1+extra) { continue }
                 }
             }
             let plausibleAlternative = candidates.dropFirst().filter { $0.confidence >= top.confidence*0.78 }
