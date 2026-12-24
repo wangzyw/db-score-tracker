@@ -65,10 +65,19 @@ struct ScoreRecord {
 // Advisory only: these numbers are raw recognition readings, not a score.
 struct ResultEvidence {
     std::string reason, side, title, difficulty, mode, song_key;
+    std::string difficulty_provenance;
+    int independently_read_notes=-1;
     PlayDetails raw;
     unsigned rejected_rows = 0; // EX, PG, GR, GOOD, BAD, POOR (bits 0..5)
     int badge_percent = 0;
     uint64_t session = 0;
+};
+
+struct ResultChartRows {
+    std::string title, artist, difficulty, notes, resolved_difficulty, difficulty_provenance;
+    int battle_notes=-1;
+    int badge_x=-1, badge_y=-1;
+    std::optional<MatchedChart> matched;
 };
 
 struct FrameOutcome {
@@ -104,7 +113,9 @@ public:
 
     // Exposed for CLI/unit testing
     static bool detect_graph_info_bar(const uint8_t *bgra, int stride, const std::string &side);
-    static double match_dp_result_badge(const uint8_t *bgra, int stride);
+    static double match_dp_result_badge(const uint8_t *bgra, int stride, int *x=nullptr, int *y=nullptr);
+    static ResultChartRows read_result_chart_rows(const SongCatalog &catalog, const uint8_t *bgra,
+        int stride, int badge_x, int badge_y, const std::string &difficulty_hint, int ex);
     static bool is_black_transition(const uint8_t *bgra, int stride);
     static bool is_song_progress_near_end(const uint8_t *bgra, int stride);
 
@@ -128,9 +139,9 @@ private:
         int graph_votes = 0;
         int no_graph_votes = 0;
         int is_battle = -1; // -1 unknown, 0 DP, 1 BATTLE
-        bool meta_checked = false;
         int frames = 0;
         bool tail_closed = false;
+        bool select_boundary_seen = false;
         std::array<BattleOptions,2> early;
         std::optional<MatchedChart> matched_song;
         PlayDetails best_details;
@@ -139,8 +150,6 @@ private:
 
     uint64_t session_id_ = 0;
     std::optional<PlaySession> play_session_;
-    std::optional<MatchedChart> last_play_song_;
-    std::chrono::steady_clock::time_point last_play_song_ts_;
     int idle_frames_after_play_ = 0;
     std::chrono::steady_clock::time_point idle_start_ts_;
     bool saw_black_after_play_ = false;
@@ -148,7 +157,11 @@ private:
 
     std::string last_result_fp_;
     int result_retries_ = 0, option_retries_ = 0;
+    Clock::time_point next_result_chart_retry_=Clock::time_point::min();
     bool pending_lamp_read_ = false;
+    uint64_t pending_chart_session_ = 0;
+    bool pending_chart_verified_ = false;
+    std::string pending_chart_provenance_;
     std::optional<ScoreRecord> pending_result_snapshot_; // Exact RESULT numbers/mode saved while awaiting CLEAR TYPE
     std::set<std::string> pushed_keys_;
 

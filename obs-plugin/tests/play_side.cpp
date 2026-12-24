@@ -128,11 +128,13 @@ int main() {
     }
     for (const auto *ambiguous:{&both,&same,&none}) {
         IidxStreamTracker t(cat);header_reads=option_reads=0;
-        for(int i=0;i<18;++i)step(t,*ambiguous);
+        for(int i=0;i<7;++i)step(t,*ambiguous);
+        // After six fast probes, stay quiet until the slow retry clock opens.
+        for(int i=7;i<18;++i)step(t,*ambiguous,"AUTO",false);
         auto &p=TailTest::session(t);
         confirm(p.side.empty() && !p.matched_song && p.is_battle==-1 && p.best_details.ex<0,
                 "two recognized or no titles: no side, mode, or EX");
-        confirm(header_reads==12,"six-probe bound");
+        confirm(header_reads==12,"six initial probes; no additional OCR before backoff");
         TailBatch b;b.session=t.session_id();b.samples.resize(TailBatch::capacity);b.count=1;
         t.accept_tail(b,"AUTO");
         confirm(option_reads==0 && !TailTest::fallback(t),"unknown AUTO never does tail OCR or creates fallback");
@@ -141,6 +143,28 @@ int main() {
         IidxStreamTracker t(cat);step(t,left);step(t,left);step(t,both);step(t,left);
         confirm(TailTest::session(t).side.empty(),"ambiguous frame resets confirmation");
         step(t,left);confirm(TailTest::session(t).side=="1P","stable title after flicker");
+    }
+    {
+        IidxStreamTracker t(cat);header_reads=0;
+        step(t,none,"2P");step(t,none,"2P");
+        confirm(!TailTest::session(t).matched_song && header_reads==1,
+                "one unreadable manual frame must not permanently mark metadata checked");
+        step(t,right,"2P",false);
+        confirm(!TailTest::session(t).matched_song && header_reads==1,"manual probe backoff");
+        step(t,right,"2P");
+        confirm(TailTest::session(t).matched_song->song_key=="bravo" && header_reads==2,
+                "manual retries a later readable frame");
+        step(t,none,"2P");
+        confirm(TailTest::session(t).matched_song->song_key=="bravo" && header_reads==2,
+                "manual lock persists without further OCR");
+    }
+    {
+        IidxStreamTracker t(cat);header_reads=0;
+        for(int i=0;i<7;++i)step(t,none);
+        step(t,right,"AUTO",false);
+        confirm(!TailTest::session(t).matched_song && header_reads==12,"AUTO slow backoff");
+        step(t,right);step(t,right);
+        confirm(TailTest::session(t).matched_song->song_key=="bravo","AUTO resumes later and locks");
     }
     for(auto mode:{"1P","2P"}) {
         IidxStreamTracker t(cat);header_reads=0;step(t,both,mode);step(t,both,mode);step(t,both,mode);

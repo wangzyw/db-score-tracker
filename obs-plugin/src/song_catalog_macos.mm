@@ -24,6 +24,12 @@ bool SongCatalog::load_from_json_bytes(const std::string &json_bytes) {
             SongEntry e;
             e.key = [key UTF8String];
             e.title = [title UTF8String];
+            e.full_title = e.title;
+            if ([d[@"full_title"] isKindOfClass:[NSString class]] && [(NSString *)d[@"full_title"] length] > 0) {
+                e.full_title = [(NSString *)d[@"full_title"] UTF8String];
+            } else if ([d[@"subtitle"] isKindOfClass:[NSString class]] && [(NSString *)d[@"subtitle"] length] > 0) {
+                e.full_title += " "; e.full_title += [(NSString *)d[@"subtitle"] UTF8String];
+            }
             if ([d[@"artist"] isKindOfClass:[NSString class]]) {
                 e.artist = [(NSString *)d[@"artist"] UTF8String];
             }
@@ -55,6 +61,7 @@ bool SongCatalog::load_from_json_bytes(const std::string &json_bytes) {
         }
         if (parsed.empty()) return false;
         songs_ = std::move(parsed);
+    prepare_song_index();
         return true;
     }
 }

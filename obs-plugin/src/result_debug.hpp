@@ -242,6 +242,11 @@ private:
         str("image", stem + ".bmp");
         str("reason", e.reason); str("side", e.side); str("title", e.title);
         str("difficulty", e.difficulty); str("mode", e.mode); str("song_key", e.song_key);
+        str("difficulty_provenance", e.difficulty_provenance);
+        f << "  \"independently_read_notes\": ";
+        if (e.independently_read_notes>0) f << e.independently_read_notes;
+        else f << "null";
+        f << ",\n";
         if (!patch.original.empty()) {
             str("tier_badge", job.tier);
             f << "  \"original_badge_pixels\": {\"file\": \"" << stem << ".bgra\", \"x\": "
@@ -251,9 +256,9 @@ private:
         f << "  \"dp_badge_percent\": " << e.badge_percent
           << ",\n  \"transient_session_id\": " << e.session
           << ",\n  \"raw_readings\": {";
-        const char *fields[] = {"ex","pgreat","great","good","bad","poor"};
-        int values[] = {e.raw.ex,e.raw.pg,e.raw.gr,e.raw.gd,e.raw.bd,e.raw.pr};
-        for (int i=0; i<6; ++i) {
+        const char *fields[] = {"ex","pgreat","great","good","bad","poor","combo_break","fast","slow"};
+        int values[] = {e.raw.ex,e.raw.pg,e.raw.gr,e.raw.gd,e.raw.bd,e.raw.pr,e.raw.cb,e.raw.fast,e.raw.slow};
+        for (int i=0; i<9; ++i) {
             if (i) f << ", ";
             f << '"' << fields[i] << "\": ";
             if (values[i] >= 0) f << values[i];

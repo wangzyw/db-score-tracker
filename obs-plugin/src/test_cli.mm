@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 static bool load_image_1080p_bgra(const std::string &path, std::vector<uint8_t> &out) {
@@ -81,6 +82,22 @@ static std::string read_file_bytes(const std::string &path) {
     return oss.str();
 }
 
+namespace iidx {
+struct SelectOverlayReplayProbe {
+    static void report(const SelectOverlayEngine &e) {
+        for (int i=0; i<e.kRows; ++i) {
+            const auto &r=e.pending_[i];
+            if (r.resolved) continue;
+            std::cout << "  unresolved slot=" << i << " candidate=" << r.candidate.difficulty
+                      << ":" << r.candidate.level << " plate=" << r.plate.difficulty << ":" << r.plate.level
+                      << " absent=" << r.absent_samples;
+            for (const auto &t:r.titles) std::cout << " title=" << t.chart.title << ":" << t.observations;
+            for (const auto &t:r.title_cache) std::cout << " OCR=[" << t.first << "]:" << bool(t.second);
+            std::cout << "\n";
+        }
+    }
+};
+}
 int main(int argc, char **argv) {
     if (argc >= 3 && std::string(argv[1]) == "--test-lamp-rules") {
         std::string kind = argv[2];
@@ -117,17 +134,26 @@ int main(int argc, char **argv) {
         std::vector<uint8_t> bgra;
         if (!load_image_1080p_bgra(argv[6], bgra)) { std::cerr << "Failed image\n"; return 1; }
         iidx::SelectOverlayEngine eng(catalog, store);
-        // Frame 1: initial (scroll=true), Frame 2: same frame (stopped -> OCR + render)
-        auto r1 = eng.process_frame(bgra.data(), 1920 * 4, mode);
+        // Replay the stationary screenshot until the current multi-frame
+        // acquisition protocol publishes, rather than assuming two frames.
         auto t0 = std::chrono::steady_clock::now();
-        auto r2 = eng.process_frame(bgra.data(), 1920 * 4, mode);
+        auto r1 = eng.process_frame(bgra.data(), 1920 * 4, mode);
+        auto r2 = r1;
+        int frame = 1;
+        for (; frame < 29 && !r2.overlay_visible; ) {
+            r2 = eng.process_frame(bgra.data(), 1920 * 4, mode);
+            ++frame;
+        }
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                       std::chrono::steady_clock::now() - t0).count();
         std::cout << "Select=" << (r2.in_select ? "YES" : "NO")
                   << " | Frame1Scroll=" << (r1.scrolling ? "YES" : "NO")
+                  << " | Frame1Acquiring=" << (r1.acquiring ? "YES" : "NO")
                   << " | Visible=" << (r2.overlay_visible ? "YES" : "NO")
+                  << " | Frames=" << frame
                   << " | Rows=" << r2.matched_rows
                   << " | OCR+Render=" << ms << "ms\n";
+        if (!r2.overlay_visible) iidx::SelectOverlayReplayProbe::report(eng);
         for (const auto &row : eng.last_rows()) {
             std::cout << "  y=" << row.y_center << (row.is_highlighted ? "*" : " ")
                       << " [" << row.difficulty << "] " << row.title
@@ -141,20 +167,43 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    if (argc < 3) {
-        std::cerr << "Usage: test_iidx_vision <iidx_database.json> <image1.png|jpg|bmp> [image2 ...]\n";
+    if (argc>=8 && std::string(argv[1])=="--result-rows-match") {
+        iidx::SongCatalog catalog; if(!catalog.load_from_file(argv[2])) return 1;
+        auto match=catalog.match_result_rows(argv[3],argv[4],argv[5],std::stoi(argv[6]),std::stoi(argv[7]));
+        if(match)std::cout<<"MATCH "<<match->song_key<<" | "<<match->difficulty<<" | "<<match->battle_notes<<"\n";
+        else std::cout<<"UNMATCHED\n";
+        return 0;
+    }
+    if (argc>=5 && std::string(argv[1])=="--result-chart-test") {
+        iidx::SongCatalog catalog; if(!catalog.load_from_file(argv[2])) return 1;
+        std::vector<uint8_t> bgra; if(!load_image_1080p_bgra(argv[3],bgra)) return 1;
+        int x=-1,y=-1; const double confidence=iidx::IidxStreamTracker::match_dp_result_badge(bgra.data(),1920*4,&x,&y);
+        if(confidence<0.80) {std::cout<<"NO DP ANCHOR\n";return 0;}
+        auto rows=iidx::IidxStreamTracker::read_result_chart_rows(catalog,bgra.data(),1920*4,x,y,argc>=6?argv[5]:"",std::stoi(argv[4]));
+        std::cout<<"anchor="<<x<<","<<y<<" | TITLE="<<rows.title<<" | ARTIST="<<rows.artist<<" | DIFF="<<rows.difficulty<<" | NOTES="<<rows.notes<<" | parsed notes="<<rows.battle_notes<<" | resolved="<<rows.resolved_difficulty<<" | provenance="<<rows.difficulty_provenance<<"\n";
+        if(rows.matched)std::cout<<"MATCH "<<rows.matched->song_key<<" | "<<rows.matched->title<<" | "<<rows.matched->difficulty<<" | "<<rows.matched->battle_notes<<"\n";
+        else std::cout<<"UNMATCHED\n";
+        return 0;
+    }
+    const bool paced_replay = argc >= 2 && std::string(argv[1]) == "--paced-play";
+    const int catalog_arg = paced_replay ? 2 : 1;
+    if (argc < catalog_arg + 2) {
+        std::cerr << "Usage: test_iidx_vision [--paced-play] <iidx_database.json> <image1.png|jpg|bmp> [image2 ...]\n";
         return 1;
     }
 
     iidx::SongCatalog catalog;
-    if (!catalog.load_from_file(argv[1])) {
-        std::cerr << "Failed to load catalog: " << argv[1] << "\n";
+    if (!catalog.load_from_file(argv[catalog_arg])) {
+        std::cerr << "Failed to load catalog: " << argv[catalog_arg] << "\n";
         return 1;
     }
     std::cout << "Loaded " << catalog.size() << " songs.\n";
 
     iidx::IidxStreamTracker tracker(catalog);
-    for (int i = 2; i < argc; ++i) {
+    for (int i = catalog_arg + 1; i < argc; ++i) {
+        // Exercise the production AUTO probe cadence, without changing it.
+        if (paced_replay && i > catalog_arg + 1)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));
         std::vector<uint8_t> bgra;
         if (!load_image_1080p_bgra(argv[i], bgra)) {
             std::cerr << "Failed to load image: " << argv[i] << "\n";
@@ -171,9 +220,10 @@ int main(int argc, char **argv) {
                   << " | DP Graph Bar(2P): " << (has_graph_2p ? "YES" : "NO") << "\n";
         if (out.debug_result) {
             const auto &e = *out.debug_result;
-            std::cout << "RESULT debug: " << e.reason << " [" << e.side << "] raw EX/PG/GR/GD/BD/PR="
+            std::cout << "RESULT debug: " << e.reason << " provenance="<<e.difficulty_provenance<<" notes="<<e.independently_read_notes<<" [" << e.side << "] raw EX/PG/GR/GD/BD/PR="
                       << e.raw.ex << "/" << e.raw.pg << "/" << e.raw.gr << "/" << e.raw.gd << "/"
                       << e.raw.bd << "/" << e.raw.pr << " rejected_rows=" << e.rejected_rows << "\n";
+            std::cout << "RESULT raw CB/FAST/SLOW=" << e.raw.cb << "/" << e.raw.fast << "/" << e.raw.slow << "\n";
         }
         if (out.new_score) {
             std::cout << "JSON: " << out.new_score->to_json(1) << "\n";

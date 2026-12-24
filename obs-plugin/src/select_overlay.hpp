@@ -80,6 +80,7 @@ public:
     const std::vector<OverlayRowItem> &last_rows() const { return last_rows_; }
 
 private:
+    friend struct SelectOverlayReplayProbe;
     const SongCatalog &catalog_;
     const TierScoreStore &store_;
 

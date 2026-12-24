@@ -132,7 +132,7 @@ int main(int argc,char**argv) {
     assert(result1.new_score && result1.new_score->battle_type=="DBM" && result1.new_score->score==2868);
     assert(!real.process_frame(full.data(),1920,1080,7680).new_score);
     assert(!real.process_frame(normal.data(),1920,1080,7680).new_score);
-    // The archived 1P fixture decodes raw FAST=17 / SLOW=657. Even a
+    // The archived 1P fixture visibly reads FAST=517 / SLOW=657. Even a
     // truncated but valid-looking GOOD and a missing timing row must not
     // trigger any inference from GREAT+GOOD.
     auto erase_box = [](Frame &f, int x, int y, int w, int h) {
@@ -146,7 +146,7 @@ int main(int argc,char**argv) {
     erase_box(wrong_good,448,841,51,21); // GOOD 484 -> 4
     auto raw_timing = read_timing(wrong_good);
     assert(raw_timing && raw_timing->good==4 &&
-           raw_timing->fast==17 && raw_timing->slow==657);
+           raw_timing->fast==517 && raw_timing->slow==657);
     auto blank_fast = full;
     erase_box(blank_fast,93,978,83,15);
     auto missing_fast = read_timing(blank_fast);
@@ -154,7 +154,7 @@ int main(int argc,char**argv) {
     auto blank_slow = full;
     erase_box(blank_slow,93,994,83,15);
     auto missing_slow = read_timing(blank_slow);
-    assert(missing_slow && missing_slow->fast==17 && missing_slow->slow==-1);
+    assert(missing_slow && missing_slow->fast==517 && missing_slow->slow==-1);
     // Raster masks of evenly sized timing glyphs. The original 6 has three
     // pixels in the *old* right-upper sample (none in the raised one), while
     // the genuine 8 still has seven in the raised sample.
@@ -217,7 +217,8 @@ int main(int argc,char**argv) {
     assert(ff && ff->true_lamp=="FAILED" && ff->battle_type=="DBR");
 
     IidxStreamTracker early_mirror(catalog);
-    auto elem=catalog.match_title_only("Elemental Creation","ANOTHER",12);
+    // The actual 1P result is explicitly HYPER 10 (2496 Battle notes).
+    auto elem=catalog.match_title_only("Elemental Creation","HYPER",10);
     assert(elem);
     TailTest::seed(early_mirror,*elem);
     TailTest::session(early_mirror).side="1P";

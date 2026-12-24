@@ -60,6 +60,12 @@ bool SongCatalog::load_from_json_bytes(const std::string &bytes) {
         entry.key=text(obj,"key");
         entry.title=text(obj,"title");
         if (entry.key.empty() || entry.title.empty()) return;
+        entry.full_title=text(obj,"full_title");
+        if (entry.full_title.empty()) {
+            entry.full_title=entry.title;
+            const auto subtitle=text(obj,"subtitle");
+            if (!subtitle.empty()) entry.full_title+=" "+subtitle;
+        }
         entry.artist=text(obj,"artist");
         entry.in_ac=text(obj,"tag")=="ac_current";
         for (const char *ck:{"A","H","N","L","B"}) {
@@ -78,6 +84,7 @@ bool SongCatalog::load_from_json_bytes(const std::string &bytes) {
     });
     if (parsed.empty()) return false;
     songs_=std::move(parsed);
+    prepare_song_index();
     return true;
 }
 

@@ -351,6 +351,13 @@ SelectOverlayEngine::Plate SelectOverlayEngine::read_plate(
         coverage(x0+3,bottom+2,1,1), coverage(x0+3,top,1,1),
         coverage(mx,my,4,1)
     };
+    // The only two-digit levels are 10, 11 and 12. With the independent
+    // tens stem already confirmed, five of six strong perimeter strokes
+    // and an empty middle distinguish 10 from 11/12 even when one outer
+    // stroke is darkened by the animated selection highlight.
+    if (tens && samples[6] <= 35 &&
+        std::count_if(samples, samples+6, [](int v){ return v >= 65; }) >= 5)
+        return {names[best],10};
     unsigned bits = 0;
     for (int i = 0; i < 7; ++i) {
         if (samples[i] >= 65) bits |= 1u << i;
@@ -369,7 +376,7 @@ SelectOverlayEngine::Plate SelectOverlayEngine::read_plate(
 
 void SelectOverlayEngine::read_titles(const uint8_t *bgra, int stride) {
     if (std::none_of(pending_.begin(),pending_.end(),[](const PendingRow &row) {
-        return row.plate.level && !row.resolved && !row.absent_samples;
+        return row.candidate.level && !row.resolved && !row.absent_samples;
     })) return;
     // Single-pass Apple Vision OCR on the full song title column (x=1280..1755, y=220..975)
     // Mask out x=1280..1304 on non-highlighted rows so the right edge of the level box (x=1244..1294)
@@ -383,7 +390,7 @@ void SelectOverlayEngine::read_titles(const uint8_t *bgra, int stride) {
                     (size_t)RW * 4);
         int abs_y = RY + y;
         const int row = (abs_y - 225) / 50;
-        if (abs_y < 225 || row >= kRows || !pending_[row].plate.level ||
+        if (abs_y < 225 || row >= kRows || !pending_[row].candidate.level ||
             pending_[row].resolved || pending_[row].absent_samples) {
             std::memset(dst_row, 0, (size_t)RW * 4);
             continue;
@@ -406,7 +413,7 @@ void SelectOverlayEngine::read_titles(const uint8_t *bgra, int stride) {
 
         const int slot = (row_y - 225) / 50;
         auto &row = pending_[slot];
-        if (row.resolved || !row.plate.level || row.absent_samples) continue;
+        if (row.resolved || !row.candidate.level || row.absent_samples) continue;
         const auto text=canonicalize_wheel_title(strip_jacket_caption(ln.text));
         // Cache both matches and misses per witnessed chart. Recognition can
         // spell the same title two ways; count independent images by agreed
@@ -415,7 +422,7 @@ void SelectOverlayEngine::read_titles(const uint8_t *bgra, int stride) {
         if (cached==row.title_cache.end()) {
             if (row.title_cache.size()>=16) row.title_cache.clear();
             cached=row.title_cache.emplace(text, catalog_.match_title_only(
-                text, row.plate.difficulty, row.plate.level)).first;
+                text, row.candidate.difficulty, row.candidate.level)).first;
         }
         if (!cached->second) continue;
         const auto &match=*cached->second;
@@ -487,7 +494,7 @@ SelectOverlayEngine::TickResult SelectOverlayEngine::process_frame(
         // Early acquisitions use each already-throttled frame rather than
         // leaving holes while one row is still unreadable. Once a page is
         // stuck we go back to the same slow retries as before.
-        const bool try_titles = (acquire_tick_ >= 2 && acquire_tick_ <= 9) ||
+        const bool try_titles = (acquire_tick_ >= 1 && acquire_tick_ <= 9) ||
                                 acquire_tick_ == 14 || acquire_tick_ == 28;
         if (read_now) for (int i=0; i<kRows; ++i) {
             auto &row=pending_[i];
@@ -504,7 +511,7 @@ SelectOverlayEngine::TickResult SelectOverlayEngine::process_frame(
             // frame. Two positive local marker observations beat one
             // speculative digit, never an ambiguous/no-ink observation.
             if (marker) {
-                if (!row.plate.level) row.candidate={};
+                if (!row.plate.level) { row.candidate={}; row.titles.clear(); row.title_cache.clear(); }
                 if (row.resolved && !row.plate.level) continue;
                 if (++row.absent_samples>=2) {
                     row=PendingRow{};
@@ -521,7 +528,7 @@ SelectOverlayEngine::TickResult SelectOverlayEngine::process_frame(
             if (chart) {
                 row.absent_samples=0;
                 if (plate==row.candidate) row.plate=plate;
-                else if (row.plate.level && !(row.plate==plate)) {
+                else {
                     row.plate={};
                     row.titles.clear();
                     row.title_cache.clear();
@@ -531,6 +538,11 @@ SelectOverlayEngine::TickResult SelectOverlayEngine::process_frame(
                 if (++row.absent_samples>=2) row.resolved=true;
             } else {
                 row.absent_samples=0; // a missing read is not an absence vote
+                if (!row.plate.level) {
+                    row.candidate={};
+                    row.titles.clear();
+                    row.title_cache.clear();
+                }
             }
         }
         if (try_titles) read_titles(bgra, stride);

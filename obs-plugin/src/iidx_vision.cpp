@@ -1,4 +1,5 @@
 #include "iidx_vision.hpp"
+#include "result_notes_tpl.hpp"
 #include "dp_badge_tpl.hpp"
 #include "lamp_rules.hpp"
 #include "ocr_engine.hpp"
@@ -8,6 +9,7 @@
 #include <cstring>
 #include <iomanip>
 #include <map>
+#include <regex>
 #include <sstream>
 #include <vector>
 
@@ -150,7 +152,7 @@ std::vector<CompBox> connected_components(const std::vector<uint8_t> &mask, int 
 
 enum class SegMode { Default, Cyan, Judge, PureWhite };
 
-int decode_7segment(const uint8_t *bgra, int stride, Rect r, SegMode mode, bool *rejected = nullptr) {
+int decode_7segment(const uint8_t *bgra, int stride, Rect r, SegMode mode, bool *rejected = nullptr, double judge_peak_factor = 0.0, int purewhite_threshold = 135) {
     int w = r.w, h = r.h;
     std::vector<uint8_t> mask((size_t)w * h, 0);
     if (mode == SegMode::Cyan) {
@@ -177,7 +179,7 @@ int decode_7segment(const uint8_t *bgra, int stride, Rect r, SegMode mode, bool 
             for (int x = 0; x < w; ++x) {
                 int b = row[x * 4], g = row[x * 4 + 1], rv = row[x * 4 + 2];
                 int mn = std::min({rv, g, b}), mx = std::max({rv, g, b});
-                if (mn - (int)std::llround((mx - mn) * 1.5) > 135) mask[y * w + x] = 1;
+                if (mn - (int)std::llround((mx - mn) * 1.5) > purewhite_threshold) mask[y * w + x] = 1;
             }
         }
     } else if (mode == SegMode::Judge) {
@@ -189,7 +191,8 @@ int decode_7segment(const uint8_t *bgra, int stride, Rect r, SegMode mode, bool 
                 if (mn > peak_w) peak_w = mn;
             }
         }
-        int thr_w = (peak_w >= 200) ? 180 : std::max(45, (int)(peak_w * 0.55));
+        int thr_w = judge_peak_factor > 0.0 ? std::max(45, (int)(peak_w * judge_peak_factor))
+            : (peak_w >= 200) ? 180 : std::max(45, (int)(peak_w * 0.55));
         for (int y = 0; y < h; ++y) {
             const uint8_t *row = bgra + (size_t)(r.y + y) * stride + r.x * 4;
             for (int x = 0; x < w; ++x) {
@@ -269,6 +272,35 @@ int decode_7segment(const uint8_t *bgra, int stride, Rect r, SegMode mode, bool 
         else if (rejected && b.w >= 8 && b.h >= 9) *rejected = true; // numeral-sized non-noise component
     }
     return digits.empty() || digits.size() > 4 ? -1 : std::stoi(digits);
+}
+
+// Only recover an incomplete number from a visibly faded white digit row.
+// These crops contain the exact numerals even during the early reveal; a
+// fixed 135 whiteness threshold splits them into disconnected fragments.
+int decode_result_white_number(const uint8_t *bgra, int stride, Rect r) {
+    bool original_rejected=false;
+    const int original=decode_7segment(bgra,stride,r,SegMode::PureWhite,&original_rejected);
+    int peak=0;
+    for (int y=0;y<r.h;++y) {
+        const uint8_t *row=bgra+size_t(r.y+y)*stride+r.x*4;
+        for (int x=0;x<r.w;++x) {
+            const int mn=std::min({row[x*4],row[x*4+1],row[x*4+2]});
+            const int mx=std::max({row[x*4],row[x*4+1],row[x*4+2]});
+            peak=std::max(peak,mn-int(std::llround((mx-mn)*1.5)));
+        }
+    }
+    // Preserve confidently decoded bright frames. An actual rejected numeral
+    // component still warrants recovery even with another bright pixel in
+    // the row (e.g. mixed intensities during a transition). Require agreement
+    // of two masks and only recover a strictly longer number.
+    if (peak<150 || (peak>=200 && !original_rejected)) return original;
+    bool lo_rejected=false,hi_rejected=false;
+    const int lo=decode_7segment(bgra,stride,r,SegMode::PureWhite,&lo_rejected,0.0,int(peak*0.45));
+    const int hi=decode_7segment(bgra,stride,r,SegMode::PureWhite,&hi_rejected,0.0,int(peak*0.50));
+    if (lo>=10 && lo==hi && !lo_rejected && !hi_rejected &&
+        (original<0 || std::to_string(lo).size()>std::to_string(original).size()))
+        return lo;
+    return original;
 }
 
 int ocr_digit_box(const uint8_t *bgra, int stride, Rect r) {
@@ -561,7 +593,10 @@ static BattleOptions read_options(const uint8_t *p, int stride, int h) {
 }
 
 void IidxStreamTracker::note_music_select_boundary() {
-    if (play_session_) play_session_->tail_closed = true;
+    if (play_session_) {
+        play_session_->tail_closed = true;
+        play_session_->select_boundary_seen = true;
+    }
 }
 
 void IidxStreamTracker::accept_tail(const TailBatch &batch, const std::string &side) {
@@ -671,7 +706,7 @@ bool IidxStreamTracker::is_song_progress_near_end(const uint8_t *bgra, int strid
     return (l_cnt >= 10 || r_cnt >= 10);
 }
 
-double IidxStreamTracker::match_dp_result_badge(const uint8_t *bgra, int stride) {
+double IidxStreamTracker::match_dp_result_badge(const uint8_t *bgra, int stride, int *x, int *y) {
     // Sub-millisecond TM_CCOEFF_NORMED on bottom-center DP triangle ROI (x: 915..1005, y: 1020..1065)
     constexpr int RX = 915, RY = 1020, RW = 90, RH = 45;
     double gray[RH * RW];
@@ -722,11 +757,156 @@ double IidxStreamTracker::match_dp_result_badge(const uint8_t *bgra, int stride)
             }
             if (pss > 1e-3) {
                 double score = dot / (std::sqrt(pss) * tpl_norm);
-                if (score > best) best = score;
+                if (score > best) { best = score; if (x) *x = RX+ox; if (y) *y = RY+oy; }
             }
         }
     }
     return best;
+}
+
+// Note font, translated by the independently detected DP emblem. Local
+// finite differences remove a slowly changing background/brightness. Both
+// the full NOTES label and every digit require coherent strokes and a clear
+// winner; no catalog digits or arithmetic are consulted by the pixel reader.
+static int read_result_notes_template(const uint8_t *bgra,int stride,int bx,int by) {
+    auto feature=[&](int x,int y,int w,int h,std::vector<double>& out) {
+        if(x<0 || y<0 || x+w>REF_W || y+h>REF_H) return 0.0;
+        std::vector<double> lum(w*h);
+        for(int yy=0;yy<h;++yy) for(int xx=0;xx<w;++xx) {
+            const auto *p=bgra+size_t(y+yy)*stride+(x+xx)*4;
+            lum[yy*w+xx]=std::round(.114*p[0]+.587*p[1]+.299*p[2]);
+        }
+        out.clear();out.reserve(w*(h-1)+(w-1)*h);
+        for(int yy=0;yy<h-1;++yy)for(int xx=0;xx<w;++xx)
+            out.push_back(lum[(yy+1)*w+xx]-lum[yy*w+xx]);
+        for(int yy=0;yy<h;++yy)for(int xx=0;xx<w-1;++xx)
+            out.push_back(lum[yy*w+xx+1]-lum[yy*w+xx]);
+        double mean=0;for(auto v:out)mean+=v;mean/=out.size();
+        double ss=0;for(auto &v:out) {v-=mean;ss+=v*v;}
+        double norm=std::sqrt(ss);if(norm>0)for(auto &v:out)v/=norm;
+        return norm;
+    };
+    auto ncc=[](const std::vector<double>& x,const int16_t* t) {
+        double dot=0,ss=0;
+        for(size_t j=0;j<x.size();++j){dot+=x[j]*t[j];ss+=double(t[j])*t[j];}
+        return ss>0?dot/std::sqrt(ss):0.0;
+    };
+    std::vector<double> v;
+    if(feature(bx+166,by+4,kNotesLabelWidth,kNoteHeight,v)<100 ||
+       ncc(v,kNotesLabel)<.88) return -1;
+    int n=0;
+    for(int j=0;j<4;++j) {
+        if(feature(bx+65+j*kNotePitch,by+4,kNoteDigitWidth,kNoteHeight,v)<100) return -1;
+        double best=-1,second=-1;int digit=-1;
+        for(int i=0;i<10;++i) {
+            double a=ncc(v,kNoteDigits[i]);
+            if(a>best){second=best;best=a;digit=i;}
+            else second=std::max(second,a);
+        }
+        if(best<.84 || best-second<.035 || (j==0&&digit==0))return -1;
+        n=n*10+digit;
+    }
+    return (n>0 && n%2==0)?n:-1;
+}
+
+// Direct capture already has fixed scale; the matched DP emblem supplies the
+// translation anchor corresponding to the photo flow's chart geometry.
+ResultChartRows IidxStreamTracker::read_result_chart_rows(const SongCatalog &catalog,
+    const uint8_t *bgra, int stride, int bx, int by, const std::string &hint, int ex) {
+    ResultChartRows out; out.badge_x=bx; out.badge_y=by;
+    if (bx<915 || bx>955 || by<1020 || by>1049) return out;
+    auto read=[&](int x,int y,int w,int h,bool jp,int scale=2) {
+        const int right=std::min(REF_W,x+w), bottom=std::min(REF_H,y+h);
+        x=std::max(0,x); y=std::max(0,y);
+        Rect r{x,y,right-x,bottom-y};
+        if (r.w<=0 || r.h<=0) return std::string{};
+        const auto pixels=crop_bgra(bgra,stride,r,scale);
+        return ocr_join_lines(ocr_recognize_bgra(pixels.data(),r.w*scale,r.h*scale,r.w*scale*4,jp));
+    };
+    auto mask_read=[&](int x,int y,int w,int h,int threshold,bool jp) {
+        constexpr int scale=3,pad=12;
+        if(x<0||y<0||x+w>REF_W||y+h>REF_H) return std::string{};
+        const int ww=w*scale+pad*2,hh=h*scale+pad*2;
+        std::vector<uint8_t> pixels(size_t(ww)*hh*4,255);
+        for(int dy=0;dy<h*scale;++dy) for(int dx=0;dx<w*scale;++dx) {
+            const auto *p=bgra+size_t(y+dy/scale)*stride+(x+dx/scale)*4;
+            const uint8_t v=std::min({p[0],p[1],p[2]})>threshold?0:255;
+            auto *q=pixels.data()+(size_t(dy+pad)*ww+dx+pad)*4; q[0]=q[1]=q[2]=v;
+        }
+        return ocr_join_lines(ocr_recognize_bgra(pixels.data(),ww,hh,ww*4,jp));
+    };
+    // Separate horizontal lines, intentionally wider than the old banner.
+    // 1920x1080 title / artist both center on DP; never search the full frame.
+    out.title=read(bx-374,by-84,780,45,true);
+    out.artist=read(bx-374,by-40,780,35,true);
+    out.difficulty=read(bx-230,by-4,230,32,false);
+    out.notes=read(bx+55,by-4,230,32,false);
+    auto upper=[](std::string s){for(char &c:s) if(c>='a'&&c<='z') c=char(c-'a'+'A');return s;};
+    const auto d=upper(out.difficulty);
+    for (const auto *v:{"LEGGENDARIA","ANOTHER","HYPER","NORMAL","BEGINNER"})
+        if (d.find(v)!=std::string::npos) {out.resolved_difficulty=v; break;}
+    if (!out.resolved_difficulty.empty()) out.difficulty_provenance="ocr";
+    if (out.resolved_difficulty.empty() && !hint.empty()) {
+        out.resolved_difficulty=hint;out.difficulty_provenance="color";
+    }
+    if (!hint.empty() && !out.resolved_difficulty.empty() && hint!=out.resolved_difficulty)
+        return out;
+    auto parse_notes=[&](const std::string &raw) {
+        std::smatch m; const auto n=upper(raw);
+        if (std::regex_search(n,m,std::regex("(?:^|[^0-9])([0-9]{3,4})\\s*NOTES?\\b"))) {
+            const int v=std::stoi(m[1].str()); if (v>0 && v%2==0 && ex<=2*v) return v;
+        }
+        return -1;
+    };
+    out.battle_notes=parse_notes(out.notes);
+    // A faint digit may look like a letter. Re-read an independent metadata
+    // row with a wider context; never turn letters into guessed digits.
+    if (out.battle_notes<0) {
+        // Same white-letter mask and padded crop used by the photo recognizer.
+        const auto masked=mask_read(bx+63,by-1,212,28,100,false);
+        const int n=parse_notes(masked);
+        if(n>0) {out.battle_notes=n;out.notes=masked;}
+    }
+    if (out.battle_notes<0) {
+        const auto alt=read(bx-230,by-9,535,44,true,3);
+        const int n=parse_notes(alt);
+        if(n>0) {out.battle_notes=n;out.notes=alt;}
+    }
+    out.matched=catalog.match_result_rows(out.title,out.artist,out.resolved_difficulty,out.battle_notes,ex);
+    if(!out.matched && out.battle_notes>0) {
+        // A single NOTES OCR read is fallible. Ignore a conflicting number
+        // only when separate title and artist are both exact and uniquely
+        // identify this chart type; use the catalog note count, not the OCR.
+        auto m=catalog.match_result_rows(out.title,out.artist,out.resolved_difficulty,-1,ex,true);
+        if(m) {out.battle_notes=-1;out.matched=std::move(m);}
+    }
+    if(!out.matched && out.title.size()<=9 && !out.artist.empty()) {
+        // A tiny title can lose one character. The independent artist must
+        // corroborate the alternate mask read; the catalog still refuses ties.
+        const auto alternate=mask_read(bx-374,by-84,780,45,100,true);
+        auto m=catalog.match_result_rows(alternate,out.artist,out.resolved_difficulty,out.battle_notes,ex);
+        if(m) {out.title=alternate;out.matched=std::move(m);}
+    }
+    // Only unresolved charts take the inexpensive font-template path. If the
+    // normal OCR read a valid but conflicting NOTES count, do not overwrite it.
+    if(!out.matched) {
+        const int visual=read_result_notes_template(bgra,stride,bx,by);
+        if(visual>0 && ex<=2*visual &&
+           (out.battle_notes<=0 || visual==out.battle_notes)) {
+            out.battle_notes=visual;out.notes=std::to_string(visual)+" NOTES (visual template)";
+            if(!out.resolved_difficulty.empty()) {
+                out.matched=catalog.match_result_rows(out.title,out.artist,out.resolved_difficulty,visual,ex);
+            } else {
+                auto m=catalog.infer_result_difficulty_from_notes(out.title,out.artist,visual,ex);
+                if(m) {
+                    out.resolved_difficulty=m->difficulty;
+                    out.difficulty_provenance="unique-chart-from-visual-notes";
+                    out.matched=std::move(m);
+                }
+            }
+        }
+    }
+    return out;
 }
 
 bool IidxStreamTracker::is_black_transition(const uint8_t *bgra, int stride) {
@@ -757,11 +937,16 @@ std::optional<ScoreRecord> IidxStreamTracker::build_play_idle_fallback() {
     if (pending_result_snapshot_) {
         ScoreRecord rec = *pending_result_snapshot_;
         pending_result_snapshot_.reset();
+        pending_chart_verified_=false;pending_chart_session_=0;
+        if (play_session_->matched_song &&
+            (rec.song_key!=play_session_->matched_song->song_key ||
+             rec.difficulty!=play_session_->matched_song->difficulty))
+            return std::nullopt;
         std::string lamp = pending_lamp_read_ ? rec.true_lamp : compute_fallback_lamp(*play_session_);
         rec.true_lamp = lamp;
         rec.clear_lamp = lamp == "FAILED" ? lamp :
             (!rec.ascr_known ? "" : rec.has_ascr ? "A-CLEAR" : lamp);
-        if (!pending_lamp_read_) rec.lamp_reason = "OBS C++ RESULT digits + PLAY fallback lamp";
+        if (!pending_lamp_read_) rec.lamp_reason += "; RESULT digits + PLAY fallback lamp";
         std::string key = rec.song_key + ":" + rec.difficulty + ":" + rec.battle_type + ":" + std::to_string(rec.score) + ":" + lamp;
         if (!rec.needs_review() && !pushed_keys_.insert(key).second) return std::nullopt;
         return rec;
@@ -831,7 +1016,8 @@ FrameOutcome IidxStreamTracker::process_frame(
     auto now = std::chrono::steady_clock::now();
 
     // 1. Sub-millisecond DP triangle badge RESULT check (<0.2ms, 0 OCR, works even on faded frames & ignores SP)
-    double dp_score = match_dp_result_badge(bgra, stride_bytes);
+    int badge_x=-1,badge_y=-1;
+    double dp_score = match_dp_result_badge(bgra, stride_bytes, &badge_x, &badge_y);
     if (dp_score >= 0.80) {
         if (play_session_) play_session_->tail_closed = true;
         std::vector<std::string> sides;
@@ -842,7 +1028,8 @@ FrameOutcome IidxStreamTracker::process_frame(
         std::string dbg_digits;
         std::optional<ResultEvidence> digit_failure;
         for (const auto &side : sides) {
-            const bool recent_battle = play_session_ && play_session_->is_battle == 1 &&
+            const bool recent_battle = play_session_ && !play_session_->select_boundary_seen &&
+                play_session_->is_battle == 1 &&
                 (play_session_->side.empty() || play_session_->side == side) &&
                 now - play_session_->last_seen < std::chrono::seconds(25);
             ResultEvidence evidence;
@@ -856,7 +1043,23 @@ FrameOutcome IidxStreamTracker::process_frame(
             }
             auto read_field = [&](Box box, SegMode mode, unsigned bit) {
                 bool rejected = false;
-                int value = decode_7segment(bgra, stride_bytes, to_rect(box, side, true), mode, &rejected);
+                const auto rect = to_rect(box, side, true);
+                int value = decode_7segment(bgra, stride_bytes, rect, mode, &rejected);
+                // For any entirely unreadable judge row, an isolated bright
+                // pixel can force the 180 threshold during fade-in. Retry only
+                // the unreadable row at two relative thresholds, require
+                // agreement and no rejected numeral, and never replace a value
+                // the normal reader returned. Primary PG/GR are independently
+                // verified by the EX checksum below.
+                if (mode == SegMode::Judge && value < 0) {
+                    bool low_rejected=false, high_rejected=false;
+                    const int low=decode_7segment(bgra,stride_bytes,rect,mode,&low_rejected,0.55);
+                    const int high=decode_7segment(bgra,stride_bytes,rect,mode,&high_rejected,0.60);
+                    if (low >= 0 && low == high && !low_rejected && !high_rejected) {
+                        value=low;
+                        rejected=false;
+                    }
+                }
                 if (rejected) evidence.rejected_rows |= 1u << bit;
                 return value;
             };
@@ -893,7 +1096,12 @@ FrameOutcome IidxStreamTracker::process_frame(
             if (ex >= 100 && pg >= 0 && gr >= 0 && ex == pg * 2 + gr) {
                 std::string fp = side + ":" + std::to_string(ex) + ":" + std::to_string(pg) + ":" + std::to_string(gr);
                 if (fp == last_result_fp_) {
-                    return {"RESULT", "Duplicate result frame", std::nullopt};
+                    if (result_retries_>0) {
+                        if(now<next_result_chart_retry_)
+                            return {"RESULT","Waiting for next chart retry",std::nullopt,false,true};
+                    } else {
+                        return {"RESULT", "Duplicate result frame", std::nullopt};
+                    }
                 }
                 last_result_fp_ = fp;
 
@@ -901,9 +1109,9 @@ FrameOutcome IidxStreamTracker::process_frame(
                 int gd = evidence.raw.gd, bd = evidence.raw.bd, pr = evidence.raw.pr;
                 int miss = (bd >= 0 && pr >= 0) ? (bd + pr) : -1;
 
-                const int fast = decode_7segment(bgra, stride_bytes, to_rect(RESULT_FAST, side, true), SegMode::PureWhite);
-                const int slow = decode_7segment(bgra, stride_bytes, to_rect(RESULT_SLOW, side, true), SegMode::PureWhite);
-                int cb = decode_7segment(bgra, stride_bytes, to_rect(RESULT_COMBOBREAK, side, true), SegMode::PureWhite);
+                const int fast = evidence.raw.fast = decode_result_white_number(bgra, stride_bytes, to_rect(RESULT_FAST, side, true));
+                const int slow = evidence.raw.slow = decode_result_white_number(bgra, stride_bytes, to_rect(RESULT_SLOW, side, true));
+                int cb = evidence.raw.cb = decode_result_white_number(bgra, stride_bytes, to_rect(RESULT_COMBOBREAK, side, true));
                 if (cb >= 0 && miss >= 0 && cb > miss) cb = -1;
 
                 // Prefer the full current frame. A valid earlier line can bridge
@@ -985,20 +1193,68 @@ FrameOutcome IidxStreamTracker::process_frame(
                 Rect diff_r = to_rect(side == "1P" ? RESULT_DIFF_1P : RESULT_DIFF_2P, "2P", false);
                 std::string diff_col = classify_diff_color(bgra, stride_bytes, diff_r, true);
                 Rect ban_r = to_rect(side == "1P" ? RESULT_BANNER_1P : RESULT_BANNER_2P, "2P", false);
-                auto ban_buf = crop_bgra(bgra, stride_bytes, ban_r, 2);
-                std::string ban_text = ocr_join_lines(ocr_recognize_bgra(ban_buf.data(), ban_r.w * 2, ban_r.h * 2, ban_r.w * 8, true));
-
-                auto matched = catalog_.match_banner(ban_text, diff_col, ex);
-                if (!matched && last_play_song_ &&
-                    std::chrono::duration_cast<std::chrono::seconds>(now - last_play_song_ts_).count() < 180) {
-                    if (last_play_song_->max_ex == 0 || ex <= last_play_song_->max_ex) {
-                        matched = last_play_song_;
+                auto rows = read_result_chart_rows(catalog_,bgra,stride_bytes,badge_x,badge_y,diff_col,ex);
+                auto matched = rows.matched;
+                std::string ban_text=rows.title;
+                bool used_verified_snapshot=false;
+                // Keep the first verified chart when the next same-play
+                // RESULT frame fades further or its header disappears.
+                if (!matched && recent_battle && pending_chart_verified_ &&
+                    pending_chart_session_==session_id_ && pending_result_snapshot_) {
+                    const auto &p=*pending_result_snapshot_;
+                    if (p.battle_type==battle_type && p.score==ex &&
+                        p.pgreat==pg && p.great==gr && p.good==gd && p.bad==bd && p.poor==pr &&
+                        (rows.battle_notes<=0 || rows.battle_notes==p.notes) &&
+                        (rows.resolved_difficulty.empty() || rows.resolved_difficulty==p.difficulty)) {
+                        matched=MatchedChart{p.song_key,p.title,p.artist,p.difficulty,p.level,
+                            p.notes,p.notes*2,.99f};
+                        used_verified_snapshot=true;
+                        rows.difficulty_provenance="same-result-snapshot ("+pending_chart_provenance_+")";
+                    }
+                }
+                // Keep the known legacy path for poorly illuminated/faded rows;
+                // do not perform its OCR when separate rows already matched.
+                if (!matched) {
+                    auto ban_buf = crop_bgra(bgra, stride_bytes, ban_r, 2);
+                    ban_text=ocr_join_lines(ocr_recognize_bgra(ban_buf.data(),ban_r.w*2,ban_r.h*2,ban_r.w*8,true));
+                    matched=catalog_.match_banner(ban_text,diff_col,ex);
+                }
+                // Only reuse the locked identity from this BATTLE play
+                // session. Reject any conflicting directly read chart metadata.
+                if (!matched && recent_battle && play_session_->matched_song) {
+                    const auto &locked=*play_session_->matched_song;
+                    if (ex<=locked.max_ex &&
+                        (rows.resolved_difficulty.empty() || rows.resolved_difficulty==locked.difficulty) &&
+                        (rows.battle_notes<=0 || rows.battle_notes==locked.battle_notes)) {
+                        matched=locked;
+                        rows.difficulty_provenance="same-play-lock";
+                    }
+                }
+                // A faded RESULT can be superficially matched to a different
+                // song with the same author. Never submit a conflicting chart
+                // against the locked current PLAY. Keep the last safe snapshot
+                // and allow the next real frame to resolve the discrepancy.
+                if (matched && recent_battle && play_session_->matched_song &&
+                    (play_session_->matched_song->song_key!=matched->song_key ||
+                     play_session_->matched_song->difficulty!=matched->difficulty)) {
+                    const auto &locked=*play_session_->matched_song;
+                    if (!rows.matched && rows.battle_notes==locked.battle_notes &&
+                        (rows.resolved_difficulty.empty() || rows.resolved_difficulty==locked.difficulty)) {
+                        matched=locked;
+                        rows.difficulty_provenance="same-play-lock";
+                    } else {
+                        ++result_retries_;
+                        if(result_retries_<4) last_result_fp_.clear();
+                        else next_result_chart_retry_=now+std::chrono::seconds(1);
+                        return advisory({"RESULT","Waiting for PLAY/RESULT chart agreement",std::nullopt,false,true},
+                                        "play_result_chart_conflict",true);
                     }
                 }
                 if (!matched) {
                     ++result_retries_;
                     if (result_retries_ < 4) last_result_fp_.clear();
-                    return advisory({"RESULT", "Song unmatched: " + ban_text, std::nullopt, false, result_retries_ < 4},
+                    else next_result_chart_retry_=now+std::chrono::seconds(1);
+                    return advisory({"RESULT", "Song unmatched: " + ban_text, std::nullopt, false, true},
                                     "song_unmatched", recent_battle || opt.battle);
                 }
                 if (used_early && (!play_session_->matched_song ||
@@ -1012,6 +1268,8 @@ FrameOutcome IidxStreamTracker::process_frame(
                 evidence.title = matched->title;
                 evidence.difficulty = matched->difficulty;
                 evidence.song_key = matched->song_key;
+                evidence.difficulty_provenance=rows.difficulty_provenance;
+                evidence.independently_read_notes=rows.battle_notes;
 
                 std::string push_key = matched->song_key + ":" + matched->difficulty + ":" + battle_type + ":" + std::to_string(ex) + ":" + true_lamp;
                 if (!cleartype_pending && pushed_keys_.count(push_key)) {
@@ -1043,6 +1301,12 @@ FrameOutcome IidxStreamTracker::process_frame(
 #else
                 rec.lamp_reason = "OBS C++ Apple Vision (" + side + " " + g_desc + ")";
 #endif
+                if (rows.difficulty_provenance=="unique-chart-from-visual-notes")
+                    rec.lamp_reason += "; difficulty inferred from independently read NOTES";
+                else if (rows.difficulty_provenance=="same-play-lock")
+                    rec.lamp_reason += "; chart from same PLAY lock";
+                else if (used_verified_snapshot)
+                    rec.lamp_reason += "; chart from "+rows.difficulty_provenance;
                 rec.score = ex;
                 rec.score_rate = matched->max_ex > 0 ? (100.0 * ex / matched->max_ex) : 0.0;
                 rec.dj_level = compute_dj_level(rec.score_rate);
@@ -1054,6 +1318,12 @@ FrameOutcome IidxStreamTracker::process_frame(
                         rec.battle_type!="DB?") {
                         pending_result_snapshot_ = rec;
                         pending_lamp_read_ = !cleartype_pending;
+                        pending_chart_session_=recent_battle?session_id_:0;
+                        if (!used_verified_snapshot) pending_chart_provenance_=rows.difficulty_provenance;
+                        pending_chart_verified_=recent_battle &&
+                            (used_verified_snapshot || rows.difficulty_provenance=="same-play-lock" ||
+                            (rows.matched && rows.battle_notes==rec.notes &&
+                             rows.resolved_difficulty==rec.difficulty));
                     }
                     last_result_fp_.clear();
                     return advisory({"RESULT", "Waiting for CLEAR TYPE / options (" + rec.title + " EX " + std::to_string(ex) + ")", std::nullopt, false, true},
@@ -1135,8 +1405,8 @@ FrameOutcome IidxStreamTracker::process_frame(
             play_session_ = PlaySession{};
             play_session_->side_setting = setting;
             if (setting != "AUTO") play_session_->side = setting;
-            last_play_song_.reset();
             pending_result_snapshot_.reset();
+            pending_chart_session_=0;pending_chart_verified_=false;
             result_retries_ = option_retries_ = 0;
         }
         auto &ps = *play_session_;
@@ -1162,8 +1432,6 @@ FrameOutcome IidxStreamTracker::process_frame(
         auto remember = [&](std::optional<MatchedChart> m) {
             if (!m) return;
             ps.matched_song = std::move(m);
-            last_play_song_ = ps.matched_song;
-            last_play_song_ts_ = now;
         };
 
         if (setting == "AUTO") {
@@ -1171,10 +1439,9 @@ FrameOutcome IidxStreamTracker::process_frame(
             // song/chart. Two valid headers (even if equal) are ambiguous;
             // blank/blurred reads never silently turn into "2P".
             constexpr int max_probes = 6;
-            if (ps.side.empty() && ps.frames >= 2 && ps.side_probes < max_probes &&
-                now >= ps.next_side_probe) {
+            if (ps.side.empty() && ps.frames >= 2 && now >= ps.next_side_probe) {
                 ++ps.side_probes;
-                ps.next_side_probe = now + std::chrono::seconds(1);
+                ps.next_side_probe = now + std::chrono::seconds(ps.side_probes<max_probes?1:10);
                 auto left = read_play_song(bgra, stride_bytes, "1P");
                 auto right = read_play_song(bgra, stride_bytes, "2P");
                 if (static_cast<bool>(left) != static_cast<bool>(right)) {
@@ -1195,9 +1462,13 @@ FrameOutcome IidxStreamTracker::process_frame(
                     ps.tentative_difficulty.clear();
                 }
             }
-        } else if (ps.frames >= 2 && !ps.meta_checked) {
-            // Manual sides retain the existing one-time title OCR.
-            ps.meta_checked = true;
+        } else if (ps.frames >= 2 && !ps.matched_song && now>=ps.next_side_probe) {
+            // Manual 1P/2P: don't permanently discard the title after one
+            // unreadable frame. Fast retries while header text scrolls, then
+            // back off to one probe per 10 seconds until a credible lock.
+            // A successful lock stops all further PLAY title OCR this song.
+            ++ps.side_probes;
+            ps.next_side_probe=now+std::chrono::seconds(ps.side_probes<6?2:10);
             remember(read_play_song(bgra, stride_bytes, ps.side));
         }
         const auto &pside = ps.side;
