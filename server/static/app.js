@@ -3140,11 +3140,11 @@ async function recognizeDuplicatePhotoOnly(file, host, button) {
   finally{status.dataset.photoPreviewState="complete";activePhotoBatch=null;button.disabled=false;}
 }
 
-async function handleBatchImageUpload(fileList, retryUnknownKey=null) {
+async function handleBatchImageUpload(fileList, retryUnknownKey=null, reloadModel=false, retainedSnapshots=null) {
   const files = Array.from(fileList);
   if (!files.length || activePhotoBatch) return;
   let eagerRemaining=8*1024*1024;
-  const selectedPhotos=files.map(file=>{
+  const selectedPhotos=retainedSnapshots||files.map(file=>{
     if(file.size>eagerRemaining)return null;
     eagerRemaining-=file.size;
     return snapshotSelectedPhoto(file).then(value=>({value}),error=>({error}));
@@ -3237,6 +3237,7 @@ async function handleBatchImageUpload(fileList, retryUnknownKey=null) {
                 </button>
               ` : ''}
               ${retryable.length?`<button type="button" id="batch-retry-not-sent" class="btn-secondary" data-no-i18n>重试 ${retryable.length} 张未提交照片</button>`:""}
+              ${batch.startupError&&retryable.length&&typeof window.prepareIIDXPhotoRecognition==="function"?`<button type="button" id="batch-reload-model" class="btn-secondary" data-no-i18n>重新加载识别模型并重试</button>`:""}
               <button type="button" class="btn-secondary" style="font-size: 0.8rem; padding: 0.45rem 0.9rem;" onclick="clearBatchScanResults()">
                 🗑️ 清空列表
               </button>
@@ -3253,7 +3254,10 @@ async function handleBatchImageUpload(fileList, retryUnknownKey=null) {
     updateSummary(doneCount<files.length && !batch.startupError && !(batch.stopRequested&&!batch.phase));
     document.getElementById("batch-skip-photo")?.addEventListener("click",()=>endPhotoBatchStage(batch,false));
     document.getElementById("batch-stop-photos")?.addEventListener("click",()=>endPhotoBatchStage(batch,true));
-    document.getElementById("batch-retry-not-sent")?.addEventListener("click",()=>handleBatchImageUpload(retryable));
+    document.getElementById("batch-retry-not-sent")?.addEventListener("click",()=>handleBatchImageUpload(retryable,
+      batch.startupError?retryUnknownKey:null,false,batch.startupError?selectedPhotos:null));
+    document.getElementById("batch-reload-model")?.addEventListener("click",()=>handleBatchImageUpload(
+      retryable,retryUnknownKey,true,selectedPhotos));
   };
   batch.update();
 
@@ -3306,12 +3310,16 @@ async function handleBatchImageUpload(fileList, retryUnknownKey=null) {
       // An already-open/cached tab can still have the previous recognizer.
       // Keep its legacy entry functional instead of requiring a mid-batch reload.
       if(typeof window.prepareIIDXPhotoRecognition==="function"){
-        await runPhotoBatchStage(batch,"prewarm",(signal,notify)=>window.prepareIIDXPhotoRecognition(signal,notify));
+        await runPhotoBatchStage(batch,"prewarm",(signal,notify)=>window.prepareIIDXPhotoRecognition(signal,notify,reloadModel));
       }
     } catch(error) {
-      if(!batch.stopRequested)batch.startupError=`识别未启动：${error.message||"准备模型失败"}。这批照片都未提交。`;
+      const detail=typeof error==="string"?error:
+        (typeof error?.message==="string"&&error.message?error.message:String(error??"未知错误"));
+      if(!batch.stopRequested)batch.startupError=`识别未启动：${batch.step}失败 · ${detail}。这批照片都未提交。`;
       retryable.push(...files);
-      selectedPhotos.fill(null);
+      // Keep the bounded picker snapshots for a startup retry. No photo was
+      // decoded/recognized/submitted in this batch yet.
+      if(batch.stopRequested)selectedPhotos.fill(null);
       return;
     } finally {
       batch.phase=null;

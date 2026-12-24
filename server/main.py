@@ -19,7 +19,7 @@ import sqlite3
 import unicodedata
 import cv2
 import numpy as np
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, List
 from fastapi import FastAPI, Request, UploadFile, File, Form, Query, HTTPException, Depends
 from fastapi.staticfiles import StaticFiles
@@ -1733,7 +1733,7 @@ DBR_TIERS_ORDERED = [
     "Я-4", "Я-3", "Я-2", "Я-1", "Я0",
     "Я1", "Я2", "Я3", "Я4", "Я5", "Я6",
     "Я7", "Я8", "Я9", "Я10",
-    "ЯЯ1", "ЯЯ2", "ЯЯ3", "ЯЯ4", "ЯЯ5", "ЯЯ6"
+    "ЯЯ1", "ЯЯ2", "ЯЯ3", "ЯЯ4", "ЯЯ5", "ЯЯ6", "ЯЯ7"
 ]
 DBM_10_TIERS_ORDERED = ["-2", "-1", "⓪", "①", "②", "③", "④", "⑤"]
 DBM_9_TIERS_ORDERED = ["-2", "-1", "⓪", "①", "②", "③", "④", "⑤", "⑥"]

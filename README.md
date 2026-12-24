@@ -67,13 +67,16 @@ pip install rapidocr-onnxruntime
 ```bash
 mkdir -p server/static/vendor/tesseract/core server/static/ocr/lang
 
-# Tesseract.js v5 runtime & WASM cores
-curl -L https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js -o server/static/vendor/tesseract/tesseract.min.js
-curl -L https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js -o server/static/vendor/tesseract/worker.min.js
-curl -L https://cdn.jsdelivr.net/npm/tesseract.js-core@5/tesseract-core-simd-lstm.wasm.js -o server/static/vendor/tesseract/core/tesseract-core-simd-lstm.wasm.js
-curl -L https://cdn.jsdelivr.net/npm/tesseract.js-core@5/tesseract-core-simd-lstm.wasm -o server/static/vendor/tesseract/core/tesseract-core-simd-lstm.wasm
-curl -L https://cdn.jsdelivr.net/npm/tesseract.js-core@5/tesseract-core-lstm.wasm.js -o server/static/vendor/tesseract/core/tesseract-core-lstm.wasm.js
-curl -L https://cdn.jsdelivr.net/npm/tesseract.js-core@5/tesseract-core-lstm.wasm -o server/static/vendor/tesseract/core/tesseract-core-lstm.wasm
+# Tesseract.js 6.0.1 runtime & compatible v6 WASM cores (current deployed runtime)
+curl -L https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js -o server/static/vendor/tesseract/tesseract.min.js
+curl -L https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/worker.min.js -o server/static/vendor/tesseract/worker.min.js
+curl -L https://cdn.jsdelivr.net/npm/tesseract.js-core@6/tesseract-core-simd-lstm.wasm.js -o server/static/vendor/tesseract/core/tesseract-core-simd-lstm.wasm.js
+curl -L https://cdn.jsdelivr.net/npm/tesseract.js-core@6/tesseract-core-simd-lstm.wasm -o server/static/vendor/tesseract/core/tesseract-core-simd-lstm.wasm
+curl -L https://cdn.jsdelivr.net/npm/tesseract.js-core@6/tesseract-core-lstm.wasm.js -o server/static/vendor/tesseract/core/tesseract-core-lstm.wasm.js
+curl -L https://cdn.jsdelivr.net/npm/tesseract.js-core@6/tesseract-core-lstm.wasm -o server/static/vendor/tesseract/core/tesseract-core-lstm.wasm
+
+# Enable cancellation of failed/stalled browser Worker initialization
+python3 server/patch_tesseract_worker.py
 
 # English & Japanese fast traineddata models
 curl -L https://tessdata.projectnaptha.com/4.0.0_fast/eng.traineddata.gz -o server/static/ocr/lang/eng.traineddata.gz

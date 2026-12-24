@@ -213,6 +213,206 @@ class TestWebLocalRecognition(unittest.TestCase):
               return [rec, debug];
             }""", [filename, obscure_rim, jpeg_variant])
 
+    def _assert_right_timing_geometry(self, debug):
+        self.assertEqual(debug.get("timingGeometry", {}).get("source"), "measured colored bars")
+        geo = debug.get("smallRightGeometry", {})
+        self.assertTrue(geo.get("verified"))
+        counts = geo.get("crops")
+        self.assertIsInstance(counts, list)
+        self.assertEqual(len(counts), 3)
+        # The measured primary crop counts once per counter. Only a genuinely
+        # ambiguous primary may trigger the two bounded agreeing retries.
+        self.assertTrue(all(n in (1, 3) for n in counts), counts)
+        return counts
+
+    def test_right_panel_photo_uses_sloped_option_anchor(self):
+        name = "Next-stAge-2P.jpeg"
+        expected = json.loads(PRIVATE_EXPECTATIONS.read_text(encoding="utf-8"))[name]["expected"]
+        for variant in (None, (1200, .85), (1080, .85)):
+            with self.subTest(variant=variant):
+                rec, debug = self._private_rec_with_debug(name, jpeg_variant=variant)
+                self.assertEqual({k: rec.get(k) for k in expected}, expected)
+                self.assertEqual(rec["client_gauge"]["player_side"], "2P")
+                self.assertTrue(rec["client_gauge"].get("option_anchor"))
+                regions = {r["name"]: r for r in debug["regions"]}
+                label = regions["独立橙色 USE OPTION 标签"]
+                self.assertGreater(label["x"], .5 * debug["width"])
+                tl, tr, br, bl = regions["USE OPTION · 标签右侧文字"]["points"]
+                self.assertGreaterEqual(tl[0], label["x"] + label["w"] - 1)
+                self.assertGreater(tr[0], tl[0])
+                self.assertGreater(abs(tr[1] - tl[1]), 1)
+                self.assertIsNotNone(debug.get("timingGeometry"))
+                self.assertEqual(debug.get("chartMeasuredType"), expected["difficulty"])
+                self._assert_right_timing_geometry(debug)
+
+    def test_two_right_panel_score_rails_and_timing_resizes(self):
+        cases = json.loads(PRIVATE_EXPECTATIONS.read_text(encoding="utf-8"))
+        for name in ("IMG_2101.jpeg", "IMG_2102.jpeg"):
+            expected = cases[name]["expected"]
+            for variant in (None, (1200, .85), (1080, .85)):
+                with self.subTest(fixture=name, variant=variant):
+                    rec, debug = self._private_rec_with_debug(name, jpeg_variant=variant)
+                    self.assertEqual({k: rec.get(k) for k in expected}, expected)
+                    self.assertTrue(rec["client_gauge"].get("option_anchor"))
+                    self.assertEqual(rec["client_gauge"]["player_side"], "2P")
+                    self.assertEqual(debug["numeric"]["visualEx"], expected["ex_score"])
+                    self.assertEqual(debug.get("chartMeasuredType"), expected["difficulty"])
+                    self._assert_right_timing_geometry(debug)
+                    if name == "IMG_2101.jpeg" or variant:
+                        # WebKit may preserve the independently measured
+                        # projective SCORE path where Chromium needs the rail
+                        # fallback. Both must show the four real source glyphs.
+                        if debug.get("scoreRails") is not None:
+                            self.assertEqual(sum(r["name"].startswith("SCORE digit ")
+                                                 for r in debug["regions"]), 4)
+                        else:
+                            self.assertEqual(debug["numeric"]["exSource"], "血条定位 · OBS 比例框")
+                            self.assertEqual(sum(r["name"].startswith(f"SCORE {expected['ex_score']} digit ")
+                                                 for r in debug["regions"]), 4)
+
+    def test_small_right_panel_anisotropic_tab(self):
+        name = "IMG_2108.jpeg"
+        expected = json.loads(PRIVATE_EXPECTATIONS.read_text(encoding="utf-8"))[name]["expected"]
+        for variant in (None, (1200, .85), (1080, .85)):
+            with self.subTest(variant=variant):
+                rec, debug = self._private_rec_with_debug(name, jpeg_variant=variant)
+                self.assertEqual({k: rec.get(k) for k in expected}, expected)
+                self.assertEqual(rec["client_gauge"]["player_side"], "2P")
+                self.assertTrue(rec["client_gauge"].get("option_anchor"))
+                rail=debug.get("longOptionRail", {})
+                self.assertGreaterEqual(rail.get("coverage",0), .85)
+                self.assertGreaterEqual(rail.get("bottomSupport",0), .80)
+                self.assertTrue(rail.get("usedLongText"))
+                self.assertIn("ASCR", "".join(ch for ch in rail["text"].upper() if ch.isalpha()))
+                self.assertGreater(abs(rail["points"][1][1]-rail["points"][0][1]),2)
+                self.assertEqual(debug["numeric"]["visualEx"], expected["ex_score"])
+                self.assertTrue(any(q[-1] >= .77 for q in debug["tabTrace"]["verified"]))
+                self.assertEqual(debug.get("chartMeasuredType"), expected["difficulty"])
+                self.assertEqual(self._assert_right_timing_geometry(debug), [1, 1, 1])
+                label = next(r for r in debug["regions"] if r["name"] == "独立橙色 USE OPTION 标签")
+                self.assertGreater(label["x"], .5 * debug["width"])
+
+        # The same compressed photo with just BATTLE obscured must not use
+        # the valid orange tab as proof of Battle mode.
+        control = self.page.evaluate("""async () => {
+          const src=await(await fetch('/private-ocr-fixtures/IMG_2108.jpeg')).blob();
+          const i=await createImageBitmap(src), c=document.createElement('canvas');
+          c.width=1080;c.height=Math.round(i.height*c.width/i.width);
+          const ctx=c.getContext('2d');ctx.drawImage(i,0,0,c.width,c.height);i.close();
+          ctx.fillStyle='#22252c';ctx.fillRect(738,254,67,25);
+          const jpg=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.85));
+          return recognizeIIDXLocally(await compressImageForUpload(jpg,1440,.85));
+        }""")
+        self.assertFalse(control.get("is_battle"))
+        self.assertFalse(control.get("success"))
+
+    def test_right_panel_cyan_score_face_resampling(self):
+        # Real Shapeshifter SCORE 2568 previously became 2768 in mobile
+        # WebKit. Reproduce the same independently visible wrong glyph on
+        # Mac WebKit with JPEG resampling and on Chromium with half-pixel
+        # interpolation. Preserve all judgment and timing counters.
+        expected = json.loads(PRIVATE_EXPECTATIONS.read_text(encoding="utf-8"))["IMG_2108.jpeg"]["expected"]
+        engine = os.environ.get("IIDX_OCR_BROWSER", "chromium")
+        variants = ((1376,.85,"none",0,0),(1376,.72,"default",0,0),(1280,.85,"medium",-.5,.5)) if engine == "webkit" else ((1080,.8,"high",0,.5),(1200,.72,"default",0,0))
+        for variant in variants:
+            with self.subTest(variant=variant):
+                rec, dbg = self.page.evaluate("""async ([width,quality,mode,dx,dy]) => {
+                  const raw=await(await fetch('/private-ocr-fixtures/IMG_2108.jpeg')).blob();
+                  const i=await createImageBitmap(raw), c=document.createElement('canvas');
+                  c.width=width; c.height=Math.round(width*i.height/i.width);
+                  const ctx=c.getContext('2d');
+                  if(mode==='none')ctx.imageSmoothingEnabled=false;
+                  else if(mode!=='default')ctx.imageSmoothingQuality=mode;
+                  ctx.drawImage(i,dx,dy,c.width,c.height);i.close?.();
+                  const blob=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',quality));
+                  let debug;const data=await recognizeIIDXLocally(blob,null,d=>debug=d);return [data,debug];
+                }""", variant)
+                self.assertEqual({k:rec.get(k) for k in expected},expected)
+                self.assertEqual(dbg["numeric"]["visualEx"],2568)
+                self.assertTrue(dbg.get("scoreRails"))
+                self.assertIn(dbg.get("scoreMaskMode"), ("corroborated complete cyan SCORE face","measured cyan SCORE glyph row","independent SCORE color consensus"))
+                self._assert_right_timing_geometry(dbg)
+
+    def test_failed_right_panel_judgment_rows_do_not_recalculate(self):
+        name = "IMG_2109.jpeg"
+        expected = json.loads(PRIVATE_EXPECTATIONS.read_text(encoding="utf-8"))[name]["expected"]
+        for variant in (None, (1200, .85), (1080, .85)):
+            with self.subTest(variant=variant):
+                rec, debug = self._private_rec_with_debug(name, jpeg_variant=variant)
+                self.assertEqual({k: rec.get(k) for k in expected}, expected)
+                self.assertTrue(rec["client_gauge"].get("option_anchor"))
+                rail=debug.get("longOptionRail", {})
+                self.assertGreaterEqual(rail.get("coverage",0), .85)
+                self.assertGreaterEqual(rail.get("bottomSupport",0), .80)
+                self.assertTrue(rail.get("usedLongText"))
+                self.assertIn("ASCR", "".join(ch for ch in rail["text"].upper() if ch.isalpha()))
+                self.assertGreater(abs(rail["points"][1][1]-rail["points"][0][1]),2)
+                self.assertEqual(debug["numeric"]["visualEx"], 3070)
+                self.assertEqual(debug["chartMeasuredType"], "LEGGENDARIA")
+                self.assertEqual(self._assert_right_timing_geometry(debug), [1, 1, 1])
+                colored = debug.get("coloredJudgeGeometry") or {}
+                if colored.get("verified"):
+                    self.assertEqual(colored.get("values"), [1280,510,222,74,151])
+                    self.assertTrue(all(points and len(points) == 4 for points in colored["points"]))
+                    self.assertTrue(all(1 <= n <= 4 for n in colored["crops"]))
+                else:
+                    self.assertTrue(all(any(r and r[0] == v for r in p)
+                        for p, v in zip(debug["judgeGeometry"]["phaseReads"], (1280,510,222,74,151))))
+                names = {r["name"] for r in debug["regions"]}
+                self.assertTrue({"2P title","2P artist","2P difficulty","BAD · 74","POOR · 151",
+                                 "FAST · 321","SLOW · 411","COMBO BREAK · 173"}.issubset(names))
+        # Damage the printed EX glyphs without changing other fields. Never
+        # replace an unreadable number with one derived from the judgments.
+        control = self.page.evaluate("""async () => {
+          const src=await(await fetch('/private-ocr-fixtures/IMG_2109.jpeg')).blob();
+          const i=await createImageBitmap(src), c=document.createElement('canvas');
+          c.width=1440;c.height=1080;const ctx=c.getContext('2d');
+          ctx.drawImage(i,0,0,c.width,c.height);i.close();
+          ctx.fillStyle='#282630';ctx.fillRect(1137,600,133,32);
+          const jpg=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.85));
+          return recognizeIIDXLocally(await compressImageForUpload(jpg,1440,.85));
+        }""")
+        self.assertFalse(control.get("success"))
+        self.assertFalse(control.get("checksum_passed"))
+        self.assertNotEqual(control.get("ex_score"), 3070)
+
+    def test_existing_right_panel_private_photo_resizes(self):
+        cases = json.loads(PRIVATE_EXPECTATIONS.read_text(encoding="utf-8"))
+        for name in ("IMG_2036.jpeg", "IMG_2037.jpeg", "IMG_2039.jpeg"):
+            expected = cases[name]["expected"]
+            for variant in (None, (1200, .85), (1080, .85)):
+                with self.subTest(fixture=name, variant=variant):
+                    rec, debug = self._private_rec_with_debug(name, jpeg_variant=variant)
+                    self.assertEqual({k: rec.get(k) for k in expected}, expected)
+                    self.assertEqual(rec["client_gauge"]["player_side"], "2P")
+                    self.assertEqual(debug["numeric"]["visualEx"], expected["ex_score"])
+                    self.assertEqual(debug.get("chartMeasuredType"), expected["difficulty"])
+                    self._assert_right_timing_geometry(debug)
+
+    def test_right_panel_single_upload_and_no_battle_control(self):
+        # Exercise the real single-file entry point; this server mocks all /api
+        # routes. No score is submitted and the physical phone is not simulated.
+        rec = self.page.evaluate("""async () => {
+          const photo=await (await fetch('/private-ocr-fixtures/Next-stAge-2P.jpeg')).blob();
+          await handleImageUpload(new File([photo],"2P-original.jpeg",{type:"image/jpeg"}));
+          return currentRecognizedData;
+        }""")
+        self.assertTrue(rec["success"])
+        self.assertEqual((rec["battle_type"], rec["fast"], rec["slow"]), ("DBR", 161, 258))
+        control = self.page.evaluate("""async () => {
+          const src=await(await fetch('/private-ocr-fixtures/Next-stAge-2P.jpeg')).blob();
+          const i=await createImageBitmap(src), c=document.createElement('canvas');
+          c.width=i.width;c.height=i.height;
+          const ctx=c.getContext('2d');ctx.drawImage(i,0,0);i.close();
+          // Obscure just the printed word BATTLE. Keep the orange USE OPTION
+          // tab, RAN/RAN, A-SCR and both gauge and score panels visible.
+          ctx.fillStyle='#282630';ctx.fillRect(c.width*.711,c.height*.365,c.width*.072,c.height*.025);
+          const png=await new Promise(resolve=>c.toBlob(resolve,'image/png'));
+          return recognizeIIDXLocally(await compressImageForUpload(png,1440,.85));
+        }""")
+        self.assertFalse(control.get("is_battle"))
+        self.assertFalse(control.get("success"))
+
     def test_gauge_lamps_desktop_and_phone_variants(self):
         # Actual browser JPEG preprocessing, not stored or edited numeric results.
         # These three photos bracket both sides of the independent 79% rule.
@@ -306,6 +506,29 @@ class TestWebLocalRecognition(unittest.TestCase):
                       return recognizeIIDXLocally(await compressImageForUpload(new File([jpeg],name,{type:"image/jpeg"}),1440,.85));
                     }""",[filename,width])
                     self.assertEqual({k:result.get(k) for k in case["expected"]},case["expected"])
+
+    def test_gaia_webkit_timing_uses_shared_digit_matcher(self):
+        # At WebKit 1080px the original measured FAST row's native masks
+        # disagree between 454 and 494. The old second frame search reported
+        # 494. Resample only the same measured source crop with the common
+        # timing glyph matcher used by the 2P affine path.
+        name = "GAIA-Photo-Variants.jpg"
+        expected = json.loads(Path(__file__).with_name("web_ocr_resize_cases.json").read_text())[name]["expected"]
+        rec, debug = self._private_rec_with_debug(name, jpeg_variant=(1080,.85))
+        self.assertEqual({k:rec.get(k) for k in expected},expected)
+        self.assertEqual(rec["client_gauge"]["player_side"], "1P")
+        self.assertEqual((rec["fast"],rec["slow"],rec["combo_break"]), (454,635,118))
+        fix = debug.get("sharedTimingGlyphs", {}).get("FAST")
+        if os.environ.get("IIDX_OCR_BROWSER") == "webkit":
+            self.assertIsNotNone(fix)
+            self.assertEqual(fix["accepted"],454)
+            self.assertIn(fix["crops"], (0,1))
+            self.assertEqual(fix["points"],debug["timingGeometry"]["fast"])
+            self.assertGreaterEqual(sum(v["value"]==454 for v in fix["native"]),2)
+            self.assertGreaterEqual(sum(v["value"]==454 for v in (fix.get("fixed") or fix["scaled"])),3)
+            if fix.get("fixed"):
+                self.assertEqual(fix["crops"],0)
+                self.assertTrue(all(len({b["ch"] for b in v["normalized"]}) == 1 for v in fix["fixed"] if v["value"] == 454))
 
     def test_photo_batch_recovers_from_stalled_worker_and_uncertain_save(self):
         self.page.evaluate('switchTab("tab-scanner")')
@@ -482,6 +705,120 @@ class TestWebLocalRecognition(unittest.TestCase):
         finally:
             self.page.unroute("**/api/scores",mock)
             self.page.evaluate("sessionStorage.clear()")
+            self.page.reload(wait_until="domcontentloaded")
+
+    def test_photo_model_reload_surfaces_raw_failure_and_retries_same_files(self):
+        self.page.reload(wait_until="domcontentloaded")
+        self.page.evaluate("""() => {
+          switchTab("tab-scanner");
+          window.reloadProbe={starts:0,terminates:0,scans:0,cacheMethods:[]};
+          const real=Tesseract.createWorker;
+          Tesseract.createWorker=async(lang,mode,options)=>{
+            const probe=reloadProbe;
+            probe.starts++;probe.cacheMethods.push(options.cacheMethod||"default");
+            if(probe.starts===1){
+              options.onWorkerCreated({terminate:()=>probe.terminates++});
+              options.logger({status:"loading language traineddata",progress:0});
+              throw "HTTP 503: eng.traineddata.gz";
+            }
+            return real(lang,mode,options);
+          };
+          window.compressImageForUpload=async f=>f;
+          window.recognizeIIDXLocally=async()=>{reloadProbe.scans++;return {success:false};};
+          const photo=n=>new File([new Uint8Array([137,80,78,71,13,10,26,10,n])],
+                                  n+".png",{type:"image/png"});
+          window.reloadBatch=handleBatchImageUpload([photo(1),photo(2)]);
+        }""")
+        try:
+            self.page.evaluate("window.reloadBatch")
+            summary=self.page.locator("#scanner-batch-summary")
+            self.assertIn("读取语言模型（缓存或下载） · 英文",summary.inner_text())
+            self.assertIn("HTTP 503: eng.traineddata.gz",summary.inner_text())
+            self.assertIn("处理 0 / 2 张",summary.inner_text())
+            self.assertEqual(self.page.evaluate("reloadProbe.scans"),0)
+            self.assertEqual(self.page.evaluate("reloadProbe.terminates"),1)
+            self.page.locator("#batch-reload-model").click()
+            self.page.wait_for_function("reloadProbe.scans===2",timeout=45000)
+            self.page.wait_for_function("document.querySelector('#scanner-batch-summary').textContent.includes('处理 2 / 2 张')")
+            self.assertEqual(self.page.evaluate("reloadProbe.cacheMethods"),["default","refresh"])
+            self.assertEqual(self.page.evaluate("reloadProbe.starts"),2)
+            self.assertEqual(self.page.locator("#batch-reload-model").count(),0)
+        finally:
+            self.page.reload(wait_until="domcontentloaded")
+
+    def test_photo_model_real_download_failure_disposes_native_worker(self):
+        self.page.reload(wait_until="domcontentloaded")
+        self.page.evaluate("""() => {
+          window.nativeProbe={started:0,terminated:0};
+          const real=Tesseract.createWorker;
+          Tesseract.createWorker=(lang,mode,options)=>real(lang,mode,{
+            ...options,onWorkerCreated:worker=>{
+              nativeProbe.started++;
+              const stop=worker.terminate.bind(worker);
+              worker.terminate=()=>{nativeProbe.terminated++;return stop();};
+              options.onWorkerCreated(worker);
+            }
+          });
+        }""")
+        model_route="**/ocr/lang/eng.traineddata.gz"
+        failed=[]
+        def unavailable(route):
+            failed.append(route.request.url)
+            route.fulfill(status=503,body="Service unavailable")
+        self.page.route(model_route,unavailable)
+        try:
+            error=self.page.evaluate("""async()=>{
+              const steps=[];
+              try{await prepareIIDXPhotoRecognition(AbortSignal.timeout(15000),(label)=>steps.push(label),true);}
+              catch(e){return {message:e.message,steps};}
+              return null;
+            }""")
+            self.assertIsNotNone(error)
+            self.assertTrue(failed)
+            self.assertIn("读取语言模型",error["steps"][-1])
+            self.assertIn("Response code: 503",error["message"])
+            self.assertIn("eng.traineddata.gz",error["message"])
+            self.assertEqual(self.page.evaluate("nativeProbe"),{"started":1,"terminated":1})
+            self.page.unroute(model_route,unavailable)
+            self.page.evaluate("prepareIIDXPhotoRecognition(AbortSignal.timeout(30000),()=>{},true)")
+            self.assertEqual(self.page.evaluate("nativeProbe"),{"started":2,"terminated":1})
+        finally:
+            self.page.unroute(model_route,unavailable)
+            self.page.reload(wait_until="domcontentloaded")
+
+    def test_photo_model_reload_stops_stuck_native_worker(self):
+        self.page.reload(wait_until="domcontentloaded")
+        self.page.clock.install()
+        self.page.evaluate("""() => {
+          switchTab("tab-scanner");
+          window.pendingProbe={starts:0,terminates:0,scans:0,cache:null};
+          const real=Tesseract.createWorker;
+          Tesseract.createWorker=async(lang,mode,options)=>{
+            const probe=pendingProbe;probe.starts++;
+            if(probe.starts===1){
+              options.onWorkerCreated({terminate:()=>probe.terminates++});
+              options.logger({status:"loading language traineddata",progress:0});
+              return new Promise(()=>{});
+            }
+            probe.cache=options.cacheMethod;
+            return real(lang,mode,options);
+          };
+          window.compressImageForUpload=async f=>f;
+          window.recognizeIIDXLocally=async()=>{pendingProbe.scans++;return {success:false};};
+          window.pendingBatch=handleBatchImageUpload([new File([new Uint8Array([1,2,3])],"1.jpg",{type:"image/jpeg"})]);
+        }""")
+        try:
+            self.page.wait_for_function("pendingProbe.starts===1")
+            self.page.clock.fast_forward(106000)
+            self.page.evaluate("window.pendingBatch")
+            self.assertIn("模型加载超时",self.page.locator("#scanner-batch-summary").inner_text())
+            self.assertEqual(self.page.evaluate("pendingProbe.terminates"),0)
+            self.page.locator("#batch-reload-model").click()
+            self.page.wait_for_function("pendingProbe.scans===1",timeout=45000)
+            self.assertEqual(self.page.evaluate("pendingProbe.terminates"),1)
+            self.assertEqual(self.page.evaluate("pendingProbe.starts"),2)
+            self.assertEqual(self.page.evaluate("pendingProbe.cache"),"refresh")
+        finally:
             self.page.reload(wait_until="domcontentloaded")
 
     def test_photo_batch_model_wait_is_separate_and_inflight_is_reused(self):
@@ -750,10 +1087,22 @@ class TestWebLocalRecognition(unittest.TestCase):
             ("sample_android.jpg",  "DBM", True,  "H-CLEAR", "And-RoiD"),
             ("sample_result.jpg",   "DBR", True,  "A-CLEAR", "BRAVE OUT"),
         ]
+        printed = {
+            "sample_kurenai.jpg": (3731,1596,539,247,22,71,313,473,42),
+            "sample_harmony.jpg": (2629,977,675,501,38,93,615,561,101),
+            "sample_android.jpg": (3113,1324,465,150,12,49,312,303,32),
+            "sample_result.jpg": (2749,1123,503,337,26,91,277,563,89),
+        }
+        fields = ("ex_score","pgreat","great","good","bad","poor","fast","slow","combo_break")
         for fname, exp_mode, exp_ascr, exp_lamp, exp_title_sub in cases:
             with self.subTest(fixture=fname):
                 out = self._recognize(fname)
                 rec = out["rec"]
+                self.assertTrue(rec["success"], rec)
+                self.assertTrue(rec["checksum_passed"], rec)
+                self.assertEqual(tuple(rec[k] for k in fields), printed[fname], fname)
+                self.assertEqual(rec["client_gauge"]["player_side"], "2P", fname)
+                self.assertTrue(rec["client_gauge"].get("option_anchor"), fname)
                 self.assertTrue(rec.get("is_battle"), f"{fname}: expected is_battle=True, got {rec}")
                 self.assertEqual(rec.get("battle_type"), exp_mode, f"{fname}: {rec}")
                 self.assertEqual(bool(rec.get("has_ascr")), exp_ascr, f"{fname}: {rec}")
@@ -768,7 +1117,10 @@ class TestWebLocalRecognition(unittest.TestCase):
         self.assertTrue(rec_bcs.get("is_battle"), f"BCS: {rec_bcs}")
         self.assertEqual(rec_bcs.get("battle_type"), "DBM", f"BCS: {rec_bcs}")
         self.assertEqual(rec_bcs.get("true_lamp"), "E-CLEAR", f"BCS: {rec_bcs}")
-        self.assertEqual(rec_bcs.get("ex_score"), 2453, f"BCS: {rec_bcs}")
+        self.assertTrue(rec_bcs.get("success"))
+        self.assertTrue(rec_bcs.get("checksum_passed"))
+        fields=("ex_score","pgreat","great","good","bad","poor","fast","slow","combo_break")
+        self.assertEqual(tuple(rec_bcs[k] for k in fields),(2453,904,645,455,18,56,528,572,46))
         self.assertIn("bitter chocolate striker", (rec_bcs.get("title") or "").lower())
 
         # 1P FAILED dark-red checkerboard
@@ -778,7 +1130,9 @@ class TestWebLocalRecognition(unittest.TestCase):
         self.assertTrue(rec_ec.get("is_battle"), f"Elemental: {rec_ec}")
         self.assertEqual(rec_ec.get("battle_type"), "DBM", f"Elemental: {rec_ec}")
         self.assertEqual(rec_ec.get("true_lamp"), "FAILED", f"Elemental: {rec_ec}")
-        self.assertEqual(rec_ec.get("ex_score"), 2868, f"Elemental: {rec_ec}")
+        self.assertTrue(rec_ec.get("success"))
+        self.assertTrue(rec_ec.get("checksum_passed"))
+        self.assertEqual(tuple(rec_ec[k] for k in fields),(2868,1089,690,484,28,124,517,657,105))
         self.assertIn("elemental creation", (rec_ec.get("title") or "").lower())
 
     def test_2p_720p_stream_screenshots(self):
@@ -786,10 +1140,18 @@ class TestWebLocalRecognition(unittest.TestCase):
             ("stream_2p_flamingo_aclear.jpg", "DBR", "HYPER",   "E-CLEAR", "flämingo"),
             ("stream_2p_fermi_failed.jpg",    "DBR", "ANOTHER", "FAILED",  "fermi"),
         ]
+        printed = {
+            "stream_2p_flamingo_aclear.jpg": (2974,1197,580,301,41,81,472,409,78),
+            "stream_2p_fermi_failed.jpg": (3392,1458,476,230,61,192,312,394,175),
+        }
+        fields = ("ex_score","pgreat","great","good","bad","poor","fast","slow","combo_break")
         for fname, exp_mode, exp_diff, exp_lamp, exp_title_sub in cases:
             with self.subTest(fixture=fname):
                 out = self._recognize(fname)
                 rec = out["rec"]
+                self.assertTrue(rec["success"], rec)
+                self.assertTrue(rec["checksum_passed"], rec)
+                self.assertEqual(tuple(rec[k] for k in fields), printed[fname], fname)
                 self.assertEqual(out["gauge"].get("player_side"), "2P")
                 self.assertTrue(rec.get("is_battle"), f"{fname}: {rec}")
                 self.assertEqual(rec.get("battle_type"), exp_mode, f"{fname}: {rec}")
