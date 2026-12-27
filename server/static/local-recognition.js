@@ -2189,6 +2189,38 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
     return {value:intact||agree,crops:3};
   }
   function maxH(gap,span){return Math.max(span*.033,gap*1.06);}
+  // White digit rows, not the bar centroids, set the shared crop height.
+  // Only accept two physically aligned bands beside the detected colored bars.
+  function measureTimingGlyphBands(canvas,centers,span,tilt){
+    const left=Math.round(Math.min(...centers.map(z=>z.xs))-span*.115);
+    const right=Math.round(Math.min(...centers.map(z=>z.xs))-span*.004);
+    const top=Math.round(centers[0].ys-span*.033),bottom=Math.round(centers[1].ys+span*.035);
+    if(left<0||top<0||right>canvas.width||bottom>canvas.height||right<=left||bottom<=top)return null;
+    const pic=canvas.getContext("2d").getImageData(left,top,right-left,bottom-top).data;
+    const ww=right-left,hh=bottom-top,cx=(left+right)/2;
+    const profile=[];
+    for(let y=0;y<hh;y++){
+      let count=0;
+      for(let x=0;x<ww;x++){
+        const yy=Math.round(y+tilt*(left+x-cx));if(yy<0||yy>=hh)continue;
+        const k=(yy*ww+x)*4;
+        if(Math.min(pic[k],pic[k+1],pic[k+2])>=155)count++;
+      }
+      profile.push(count);
+    }
+    const runs=[];
+    for(let i=0;i<profile.length;){
+      if(profile[i]<2){i++;continue;}
+      let j=i+1;while(j<profile.length&&profile[j]>=2)j++;
+      if(j-i>=span*.012&&j-i<=span*.034)runs.push({start:top+i,end:top+j,center:top+(i+j)/2});
+      i=j;
+    }
+    if(runs.length===2&&Math.abs((runs[1].center-runs[0].center)-(centers[1].ys-centers[0].ys))<=span*.009){
+      const height=Math.max(...runs.map(q=>q.end-q.start))+2;
+      return runs.map(q=>({center:q.center,height,cx}));
+    }
+    return null;
+  }
   function readRightSmallTiming(canvas,gauge,poorY){
     const [[l,ly],[r,ry]]=gauge.optionGaugeBottomLine,span=r-l;
     const W=canvas.width,H=canvas.height,x0=Math.max(0,Math.round(l+span*.08)),x1=Math.min(W,Math.round(l+span*.49)),
@@ -2207,13 +2239,19 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
       if(!best||score>best.score)best={a,b,score};
     }
     if(!best)return null;
-    const vals=[best.a,best.b].map((row,i)=>{
+    const centers=[best.a,best.b].map((row,i)=>{
       const nearby=rows[i].filter(z=>Math.abs(z.x-row.x)<span*.018&&Math.abs(z.y-row.y)<span*.026&&Math.abs(z.len-row.len)<span*.045);
-      const xs=median(nearby.map(z=>z.x)),ys=median(nearby.map(z=>z.y));
+      return {xs:median(nearby.map(z=>z.x)),ys:median(nearby.map(z=>z.y))};
+    });
+    const glyphBands=gauge.independentOptionAnchor
+      ?measureTimingGlyphBands(canvas,centers,span,(ry-ly)/span):null;
+    if(gauge.independentOptionAnchor&&!glyphBands)return null;
+    const vals=centers.map(({xs,ys},i)=>{
       const tilt=(ry-ly)/span;
       const rowGap=best.b.y-best.a.y;
       const l0=Math.round(xs-span*.115),r0=Math.round(xs-span*.004);
-      const y=ys-tilt*span*.058,h=maxH(rowGap,span);
+      const band=glyphBands?.[i];
+      const y=band?band.center+tilt*((l0+r0)/2-band.cx):ys-tilt*span*.058,h=band?band.height:maxH(rowGap,span);
       const result=rightDigitsWithRetry(canvas,l0,Math.round(y-h/2),r0,Math.round(y+h/2),tilt);
       const read=result.value,selected=read;
       const counts=new Map(read?[[read.value,[read]]]:[]);
@@ -2794,22 +2832,25 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
 
   async function recoverOptionAnchor(canvas, prior, diag, workerFor,refineOnly=false,rightPanel=false){
     const W=canvas.width,H=canvas.height, pix=canvas.getContext("2d").getImageData(0,0,W,H).data;
+    const anchoredRight=rightPanel&&prior?.has_gauge&&prior.player_side==="2P"&&prior.gauge_box;
+    const independentRight=Boolean(rightPanel&&!anchoredRight);
     const channel=(x,y,d)=>pix[(Math.floor(y)*W+Math.floor(x))*4+d];
     const orange=(x,y)=>{
       const r=channel(x,y,0),g=channel(x,y,1),b=channel(x,y,2);
+      if(independentRight)return r>=140&&g>=80&&r-g>=7&&g-b>=8&&r-b>=20;
       return r>=149&&g>=87&&r>g+14&&g>b+(rightPanel?42:23)&&r>b+(rightPanel?92:50);
     };
     const gray=(x,y)=>Math.min(channel(x,y,0),channel(x,y,1),channel(x,y,2));
     const clamp=(x,l,u)=>Math.max(l,Math.min(u,x));
     // The label is not mirrored on 2P: both the printed tab and the options
     // remain left-to-right. Only translate the search window to the right panel.
-    const ranges=rightPanel?[[Math.max(.40,prior.gauge_box.x1-.09),Math.min(.98,prior.gauge_box.x1+.19),"2P"]]:[[0,.22,"1P"]], candidates=[];
+    const ranges=rightPanel?(anchoredRight?[[Math.max(.40,prior.gauge_box.x1-.09),Math.min(.98,prior.gauge_box.x1+.19),"2P"]]:[[.48,.90,"2P"]]):[[0,.22,"1P"]], candidates=[];
     // A narrow orange title tab is separate from the red/green gauge scan.
     // Link nearly horizontal rows; permit black glyph gaps inside the tab.
     for(const [a,b,side] of ranges){
       const lo=Math.floor(W*a),hi=Math.floor(W*b), groups=[];
-      const ylo=rightPanel?Math.max(.10,prior.gauge_box.y2-.065):.18;
-      const yhi=rightPanel?Math.min(.60,prior.gauge_box.y2+.07):.43;
+      const ylo=anchoredRight?Math.max(.10,prior.gauge_box.y2-.065):.18;
+      const yhi=anchoredRight?Math.min(.60,prior.gauge_box.y2+.07):(rightPanel ? .50 : .43);
       for(let y=Math.floor(H*ylo);y<=Math.floor(H*yhi);y+=2){
         let runs=[],left=-1,right=-1,hit=0;
         const flush=()=>{const ww=right-left+1;if(ww>W*.044&&ww<W*.12&&hit/ww>.56)runs.push({x:left,z:right,y});};
@@ -2828,7 +2869,7 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
       }
     }
     const quick=matchOptionTab(pix,W,H,candidates,refineOnly);
-    const broad=refineOnly?[]:scanOptionTab(pix,W,H,rightPanel?ranges[0]:[0,.15,"1P"]);
+    const broad=refineOnly||independentRight?[]:scanOptionTab(pix,W,H,rightPanel?ranges[0]:[0,.15,"1P"]);
     const verified=[...quick,...broad].sort((a,b)=>b.ncc-a.ncc).filter((q,i,a)=>!a.slice(0,i).some(z=>Math.abs(q.cx-z.cx)<10&&Math.abs(q.first-z.first)<10));
     if(diag)diag.tabTrace={initial:candidates.map(q=>[q.start,q.cx,q.first,q.last]),verified:verified.map(x=>[x.start,x.cx,x.first,x.last,x.ncc]),rejects:[]};
     const textFallback=refineOnly?[]:candidates.map(q=>({...q,rank:q.rank/1e6,template:false,textConfirmedOnly:true,clippedTemplate:q.start<W*.013}));
@@ -2889,13 +2930,14 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
       }
       // Intersect the independently measured tab-top line with the frame rim.
       const gr=(line.x+line.a*(edgeY(0)-ym))/(1-line.a*slope);
+      if(independentRight&&gr>W+(gr-gx)*.03)continue;
       const yRight=edgeY(gr),yLeft=edgeY(gx),gy2=edgeY((gx+gr)*.5);
       if(gr<=gx||Math.abs(yRight-yLeft)>q.width*.32||gy2<=gy)continue;
       const bottomLine=[[gx,yLeft],[gr,yRight]];
       // The end of the orange title is the beginning of the actual
       // options text. Rectify each column relative to the measured top line
       // before OCR, never feed the orange label to the options OCR.
-      const textLeft=q.cx+1,textRight=Math.floor(gr-4);
+      const textLeft=q.cx+1,textRight=independentRight?Math.min(W-3,Math.floor(gr-4)):Math.floor(gr-4);
       if(textRight<=textLeft||textRight>=W)continue;
       const textHeight=q.last-q.first+3;
       const optionLine=[[textLeft,edgeY(textLeft)],[textRight,edgeY(textRight)],
@@ -2909,7 +2951,7 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
       for(let x=textLeft;x<textRight;x++)
         oc.drawImage(canvas,x,edgeY(x),1,textHeight,12+(x-textLeft)*3,12,3,textHeight*3);
       let text=cleanText((await worker.recognize(opts)).data.text||"");
-      const reliableOptionText=t=>/BATTLE/.test(t.toUpperCase()) && /(?:OFF|RAN|MIR)/.test(t.toUpperCase());
+      const reliableOptionText=t=>/BATTLE/.test(t.toUpperCase()) && (independentRight?/(?:OFF|RAN|MIR)(?:OFF|RAN|MIR)/.test(t.toUpperCase().replace(/[^A-Z]/g,"")):/(?:OFF|RAN|MIR)/.test(t.toUpperCase()));
       const needsSuffixRead=()=>!text.toUpperCase().replace(/[^A-Z]/g,"").includes("ASCR") &&
         (q.clippedTemplate || (rightPanel && /(?:OFF|MIR|RAN)[^A-Z]*A.{0,7}$/i.test(text)));
       if(!reliableOptionText(text)||needsSuffixRead()){
@@ -3058,17 +3100,17 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
           y2:(Math.max(top(textLeft),top(textRight))+h)/H};
       }
       const frame={rightCenter:line.x,rightLine:[[line.x+line.a*(gy-ym),gy],[gr,yRight]],support:count/Math.max(1,(q.first-gy)/2),slope:line.a,usedRight:gr};
-      results.push({candidate:q,optRect:finalRect,optionLine:finalLine,optionText:text,longRail,
-        gauge:{...prior,has_gauge:true,player_side:q.side,gauge_box:{x1:gx/W,y1:gy/H,x2:gr/W,y2:gy2/H},
+      results.push({candidate:q,independentRight,optRect:finalRect,optionLine:finalLine,optionText:text,longRail,
+        gauge:{...(independentRight?{}:prior),has_gauge:true,player_side:q.side,gauge_box:{x1:gx/W,y1:gy/H,x2:gr/W,y2:gy2/H},
           gauge_pct:null,is_hard:null,is_failed:null,
-          gaugeFrame1P:q.side==="1P"?frame:null,gaugeFrameUncertain:false,option_anchor:true,optionAnchorFrame:frame,optionGaugeBottomLine:bottomLine}});
+          gaugeFrame1P:q.side==="1P"?frame:null,gaugeFrameUncertain:false,option_anchor:true,independentOptionAnchor:independentRight,optionAnchorFrame:frame,optionGaugeBottomLine:bottomLine}});
     }
     // At small 2P photo sizes, perspective and JPEG resampling can compress
     // the height of a genuine orange run relative to its width. Retry the
     // anisotropic template only when every original candidate was rejected;
     // never replace a successful gauge-corroborated text fallback. Keep .77
     // NCC and the same independent BATTLE word and gauge checks on the retry.
-    if(!results.length&&rightPanel&&!refineOnly&&!verified.length)
+    if(!results.length&&rightPanel&&!refineOnly&&!verified.length&&(anchoredRight||candidates.length))
       return recoverOptionAnchor(canvas,prior,diag,workerFor,true,true);
     if(results.length!==1){if(diag)diag.tabTrace.accepted=results.length;return null;}
     return results[0];
@@ -3178,7 +3220,7 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
     const line=gauge.optionGaugeBottomLine;
     if(!line)return null;
     const [[x1,y1],[x2,y2]]=line, span=x2-x1, kTilt=(y2-y1)/span;
-    const gx=Math.round(x1+span*.014),gr=Math.round(x2-span*.007),bw=gr-gx;
+    const gx=Math.round(x1+span*.014),gr=gauge.independentOptionAnchor?Math.min(canvas.width-1,Math.round(x2-span*.007)):Math.round(x2-span*.007),bw=gr-gx;
     const W=canvas.width,H=canvas.height;
     const ctx=canvas.getContext("2d");
     const bottom=x=>y1+kTilt*(x-x1);
@@ -3287,6 +3329,13 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
     const yScanHi = bh - 6;
     const lineBand = Math.max(2, Math.floor(bh * 0.012));
 
+    const redThreshold=gauge.independentOptionAnchor?83:(Math.abs(kTilt)>=.045?135:140);
+    const redContrast=gauge.independentOptionAnchor?22:(Math.abs(kTilt)>=.045?30:35);
+    // Faded red curve ink has low absolute brightness; amber reflections
+    // separate green and blue, unlike the actual red line.
+    const isRedInk=(r,g,b,nearBorder)=>r>=redThreshold&&r-midRedBg>=redContrast&&
+      (!gauge.independentOptionAnchor||(r-Math.max(g,b)>=29&&Math.abs(g-b)<=25))&&
+      (!nearBorder||r-Math.max(g,b)>=45);
     const legacy=(()=>{
     function legacyLineY(x) {
       let bestY = null, bestV = 60.0;
@@ -3302,9 +3351,7 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
           bestY = y;
           bestV = gV;
         }
-        const rThr = Math.abs(kTilt) >= 0.045 ? 135 : 140;
-        const rDiff = Math.abs(kTilt) >= 0.045 ? 30 : 35;
-        if (pr >= rThr && pr - midRedBg >= rDiff && (!nearBorder || pr - Math.max(pg, pb) >= 45) && rV >= bestV) {
+        if (isRedInk(pr,pg,pb,nearBorder) && rV >= bestV) {
           bestY = y;
           bestV = rV;
         }
@@ -3357,9 +3404,7 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
         const pr = boxData[i], pg = boxData[i + 1], pb = boxData[i + 2];
         const gV = pg - Math.max(pr, pb) + (pg - midGrnBg);
         const rV = pr - Math.max(pg, pb) + (pr - midRedBg);
-        const red = pr >= (Math.abs(kTilt) >= .045 ? 135 : 140)
-          && pr - midRedBg >= (Math.abs(kTilt) >= .045 ? 30 : 35)
-          && (!nearBorder || pr - Math.max(pg, pb) >= 45);
+        const red = isRedInk(pr,pg,pb,nearBorder);
         const green = !nearBorder && pg >= 90 && pg - midGrnBg >= 28 && pg >= pr && pg >= pb - 5;
         const v = Math.max(green ? gV : 0, red ? rV : 0);
         if (v < 60) continue;
@@ -3566,11 +3611,17 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
       if(!optionAnchor&&!gauge?.has_gauge){
         optionAnchor=await recoverOptionAnchor(canvas,gauge,cropDebug,workerFor,true);
       }
+      // Preserve the proven left-side anchor and silver rim. An unverified
+      // side must never gate an independent right-side USE OPTION search.
+      if(!optionAnchor&&(!gauge?.has_gauge||gauge.player_side!=="2P"&&!gauge.gaugeFrame1P)){
+        optionAnchor=await recoverOptionAnchor(canvas,gauge,cropDebug,workerFor,false,true);
+        if(cropDebug)cropDebug.independentRightTrace=cropDebug.tabTrace;
+      }
       if(optionAnchor){
         // 1P binds the rest of its photo geometry to the measured tab. On 2P
         // keep the independent right-side gauge, score and metadata projection.
         recovered=optionAnchor.candidate.side==="1P"?optionAnchor:null;
-        gauge=recovered?recovered.gauge:{...gauge,option_anchor:true};
+        gauge=recovered||optionAnchor.independentRight?optionAnchor.gauge:{...gauge,option_anchor:true};
         if(cropDebug){
           const q=optionAnchor.candidate;
           cropDebug.regions.push({name:"独立橙色 USE OPTION 标签",color:"orange",x:q.start,y:q.first,w:q.cx-q.start+1,h:q.last-q.first+1});
@@ -4379,10 +4430,11 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
       measuredClear=forcedFail?"FAILED":text==="ACLEAR"||retry==="ACLEAR"?"A-CLEAR":null;
     }
     await checkpoint("测量血条末端与推定底灯");
-    const geometryLamp=recovered?lampFromOptionGeometry(canvas,gauge):null;
+    const geometryLamp=(recovered||optionAnchor?.independentRight)?lampFromOptionGeometry(canvas,gauge):null;
+    if(optionAnchor?.independentRight&&geometryLamp?.sourceEnd){gauge.border_80_ratio=geometryLamp.borderRatio;gauge.is_hard=geometryLamp.isHard;gauge.gauge_pct=geometryLamp.exactGaugePct;}
     if(cropDebug)cropDebug.lampProbe=geometryLamp;
     const isFailed = recovered?forcedFail:detectClearTypeFailed(canvas, clrRect);
-    const resultPanel = gauge.is_hard
+    const resultPanel = optionAnchor?.independentRight&&!geometryLamp?.sourceEnd?"UNKNOWN":gauge.is_hard
       ? "HARD"
       : (gauge.has_gauge
         ? ((typeof gauge.border_80_ratio === "number" && gauge.border_80_ratio >= 0.32) ? "ASSIST" : "EASY")
@@ -4646,7 +4698,7 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
     const rec = {
       success: Boolean(isBattle && matched.match && exScore != null && exScore >= 300 && checksumPassed && photoEvidenceOk &&
         (!recovered || (fast==null)===(slow==null)) &&
-        (!needsRightRows||(rightMeasuredRows&&fast!=null&&slow!=null&&comboBreak!=null))&&(!rightPanel||comboBreak==null||missCount==null||comboBreak<=missCount)&&(!smallRightPhoto||smallRightVerified)),
+        (!needsRightRows||(rightMeasuredRows&&fast!=null&&slow!=null&&comboBreak!=null))&&(!rightPanel||comboBreak==null||missCount==null||comboBreak<=missCount)&&(!smallRightPhoto||smallRightVerified)&&(!optionAnchor?.independentRight||isFailed||geometryLamp?.sourceEnd)),
       is_iidx_result: true,
       is_battle: isBattle,
       battle_type: battleType,

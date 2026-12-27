@@ -609,5 +609,87 @@
         "A-SCR"
       ]
     }
+  },
+  "YT42-Turn-A-2P-Right-Clip.jpeg": {
+    "sha256": "29724582d64d5990f003afc2919001a84650005044573278615c90cfd24e225a",
+    "source": "Original owner-provided 2P phone photo with glare and cropped right gauge rim; printed values visually verified.",
+    "player_side": "2P",
+    "requires_independent_right_option_anchor": true,
+    "gauge_curve_panel": "ASSIST",
+    "gauge_percent_range": [
+      90,
+      100
+    ],
+    "expected": {
+      "title": "∀",
+      "song_key": "_turn_a",
+      "level": 10,
+      "notes": 2272,
+      "difficulty": "HYPER",
+      "battle_type": "DBM",
+      "has_ascr": true,
+      "mirror_type": "OFF/MIR",
+      "displayed_lamp": "A-CLEAR",
+      "true_lamp": "E-CLEAR",
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "checksum_passed": true,
+      "options": [
+        "BATTLE",
+        "OFF/MIR",
+        "A-SCR"
+      ],
+      "ex_score": 3182,
+      "pgreat": 1321,
+      "great": 540,
+      "good": 272,
+      "bad": 11,
+      "poor": 48,
+      "fast": 395,
+      "slow": 417,
+      "combo_break": 35
+    }
+  },
+  "YT42-Fallen-Leaves-2P-Right-Clip.jpeg": {
+    "sha256": "b02d7354edd0767bab2b4f6b26bb846b3061733557c09ebf0d46a97617c7a75e",
+    "source": "Original owner-provided 2P phone photo with glare and cropped right gauge rim; printed values visually verified.",
+    "player_side": "2P",
+    "requires_independent_right_option_anchor": true,
+    "gauge_curve_panel": "ASSIST",
+    "gauge_percent_range": [
+      0,
+      10
+    ],
+    "expected": {
+      "title": "fallen leaves",
+      "song_key": "faleaves",
+      "level": 10,
+      "notes": 2170,
+      "difficulty": "HYPER",
+      "battle_type": "DBM",
+      "has_ascr": true,
+      "mirror_type": "OFF/MIR",
+      "displayed_lamp": "FAILED",
+      "true_lamp": "FAILED",
+      "style": "DP",
+      "success": true,
+      "is_battle": true,
+      "checksum_passed": true,
+      "options": [
+        "BATTLE",
+        "OFF/MIR",
+        "A-SCR"
+      ],
+      "ex_score": 2612,
+      "pgreat": 1060,
+      "great": 492,
+      "good": 380,
+      "bad": 38,
+      "poor": 157,
+      "fast": 422,
+      "slow": 450,
+      "combo_break": 162
+    }
   }
 }

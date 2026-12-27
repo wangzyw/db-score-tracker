@@ -143,6 +143,16 @@ class TestWebLocalRecognition(unittest.TestCase):
                     if case.get("requires_left_clipped_option_anchor"):
                         with self.subTest(check="left-clipped orange option anchor"):
                             self._assert_left_clipped_option_anchor(rec, debug, filename)
+                    if case.get("requires_independent_right_option_anchor"):
+                        with self.subTest(check="independent right USE OPTION"):
+                            self.assertTrue((rec.get("client_gauge") or {}).get("independentOptionAnchor"), filename)
+                            self.assertIsNotNone(debug, filename)
+                            self.assertTrue((debug.get("independentRightTrace") or {}).get("verified"), filename)
+                            regions = {r["name"]: r for r in debug["regions"]}
+                            label = regions["独立橙色 USE OPTION 标签"]
+                            self.assertGreater(label["x"], debug["width"] * 0.48, filename)
+                            self.assertGreaterEqual(min(x for x, _ in regions["USE OPTION · 标签右侧文字"]["points"]),
+                                                    label["x"] + label["w"] - 2, filename)
                     if "gauge_percent_range" in case:
                         with self.subTest(check="independent gauge branch and percentage"):
                             self.assertIsNotNone(debug, filename)

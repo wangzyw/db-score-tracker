@@ -69,6 +69,7 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
           <button class="nav-dropdown-item" data-tab="tab-dbr" data-parent-dd="nav-dd-tier">DBR 难度表</button>
           <button class="nav-dropdown-item" data-tab="tab-dbm9" data-parent-dd="nav-dd-tier">DBM ☆9</button>
           <button class="nav-dropdown-item" data-tab="tab-dbm10" data-parent-dd="nav-dd-tier">DBM ☆10</button>
+          <button class="nav-dropdown-item" data-tab="tab-dbm11" data-parent-dd="nav-dd-tier">DBM ☆11</button>
           <a class="nav-dropdown-item" data-no-i18n style="display:block;text-decoration:none" href="/yurizara-dbm.html">有理皿DBM</a>
         </div>
       </div>
@@ -571,6 +572,111 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
         <div style="text-align: center; padding: 3rem; color: var(--text-secondary);">
           <div class="spinner"></div>
           <div style="margin-top: 1rem;">正在加载 ☆10 DBM 难易度表数据...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: DBM ☆11 DIFFICULTY TABLE -->
+    <section id="tab-dbm11" class="tab-pane">
+      <!-- Title & Controls Header -->
+      <div class="dbr-header-card dbm-theme">
+        <div class="dbr-header-top">
+          <div>
+            <div class="dbr-badge-hero dbm">BATTLE DBM (右M) · ☆11</div>
+            <h1 class="dbr-title">小狗狗 DBM ☆11 難易度表 <span class="dbr-title-sub">（⑥~-2 & 未划分，右M，绿灯基准）</span></h1>
+            <p class="dbr-subtitle">
+              专为双镜 (BATTLE OFF/MIR / 右M) 打造的点灯看板 · 绿灯基准 (EASY CLEAR及以上为通关) · 剩余未排进表的 ☆11 歌曲已归入「未划分」
+            </p>
+          </div>
+          <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+            <button class="btn-secondary btn-changelog" onclick="openChangeLogModal('DBM', 11)" title="查看 ☆11 DBM 难度表历史定级变更与投票讨论">📜 定级变更日志</button>
+            <button class="btn-primary" onclick="loadDbm11Table()">🔄 刷新 ☆11 DBM</button>
+          </div>
+        </div>
+
+        <!-- Global DBM11 Stats Bar -->
+        <div class="dbr-stats-bar">
+          <div class="dbr-stat-pill main dbm">
+            <span class="label">☆11 总谱面</span>
+            <span class="value" id="dbm11-stat-total">0</span>
+          </div>
+          <div class="lamp-bar-wrap" id="dbm11-lamp-bar"></div>
+        </div>
+      </div>
+
+      <!-- Tier Quick Nav Pills -->
+      <div class="dbr-tier-nav-wrapper">
+        <span class="tier-nav-label">快速跳转难度:</span>
+        <div class="dbr-tier-nav" id="dbm11-tier-nav">
+          <!-- Rendered by JS -->
+        </div>
+      </div>
+
+      <!-- Filter & Search Toolbar -->
+      <div class="dbr-toolbar">
+        <div class="dbr-search-wrap">
+          <input type="text" id="dbm11-search-input" class="search-input" placeholder="🔍 快速搜索 ☆11 歌名 (中/日/英)..." oninput="onDbm11SearchInput()">
+          <button class="btn-clear-search" id="dbm11-clear-search" onclick="clearDbm11Search()" style="display:none;">✕</button>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>收录范围:</label>
+          <select id="dbm11-avail-select" onchange="onDbm11FilterChange()">
+            <option value="AC_PLAYABLE" selected>🕹️ 街机现行可玩 (默认)</option>
+            <option value="INF_PLAYABLE">💻 INFINITAS 可玩 (共有+独占)</option>
+            <option value="ALL">🌐 全曲库 (含现行/INF/DEL)</option>
+            <option value="INF_ONLY">🏷️ 仅 INF 独占标签 [INF]</option>
+            <option value="DEL_ONLY">🏷️ 仅双无/削除标签 [DEL]</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>版本:</label>
+          <select id="dbm11-version-select" onchange="onDbm11FilterChange()">
+            <option value="">全部版本</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>点灯筛选:</label>
+          <select id="dbm11-lamp-select" onchange="onDbm11FilterChange()">
+            <option value="">全部点灯</option>
+            <option value="green_cleared">🟢 已绿灯通关 (Easy+)</option>
+            <option value="cleared">✅ 全部通关 (Assist+)</option>
+            <option value="not_cleared">❌ 未通关 (Fail / NoPlay)</option>
+            <option value="noplay">⚪ NO PLAY (未游玩)</option>
+            <option value="failed">⚫ FAILED (未能通关)</option>
+            <option value="assist">🟣 ASSIST CLEAR</option>
+            <option value="easy">🟢 EASY CLEAR</option>
+            <option value="clear">🔵 CLEAR</option>
+            <option value="hard">🔴 HARD CLEAR</option>
+            <option value="exh">🟡 EX-HARD CLEAR</option>
+            <option value="fc">🌈 FULL COMBO</option>
+          </select>
+        </div>
+
+        <div class="dbr-filter-group">
+          <label>Tier内排序:</label>
+          <select id="dbm11-sort-select" onchange="onDbm11FilterChange()">
+            <option value="level_title" selected>等级 ↓ → 曲名 A-Z (默认)</option>
+            <option value="ver_desc">版本 (新→旧) → 等级 → 曲名</option>
+            <option value="ver_asc">版本 (旧→新) → 等级 → 曲名</option>
+            <option value="lamp_desc">点灯 (已点优先) → 等级 → 曲名</option>
+            <option value="lamp_asc">点灯 (未点优先) → 等级 → 曲名</option>
+          </select>
+        </div>
+
+        <div style="margin-left: auto; display: flex; gap: 0.5rem;">
+          <button class="btn-secondary btn-sm" onclick="toggleAllDbm11Tiers(true)">全部展开</button>
+          <button class="btn-secondary btn-sm" onclick="toggleAllDbm11Tiers(false)">全部折叠</button>
+        </div>
+      </div>
+
+      <!-- Tiers Container -->
+      <div id="dbm11-tiers-container" class="dbr-tiers-container">
+        <div style="text-align: center; padding: 3rem; color: var(--text-secondary);">
+          <div class="spinner"></div>
+          <div style="margin-top: 1rem;">正在加载 ☆11 DBM 难易度表数据...</div>
         </div>
       </div>
     </section>
@@ -1410,7 +1516,7 @@ python3 iidx_dog_obs_pusher_*.py</code></pre>
 
   <script src="/vendor/tesseract/tesseract.min.js?v=e13a4231e24a"></script>
   <script src="/lamp-rules.js?v=20261215_v1"></script>
-  <script src="/local-recognition.js?v=c05933e6aa82"></script>
+  <script src="/local-recognition.js?v=f52884a7e86a"></script>
   <script src="/i18n.js?v=20261215_obs2win"></script>
   <script src="/app.js?v=97e0bb0d850e"></script>
 </body>

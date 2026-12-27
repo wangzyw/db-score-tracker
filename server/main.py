@@ -104,7 +104,7 @@ def init_db():
     # Check if columns exist in scores table, add if missing
     cur.execute("PRAGMA table_info(scores)")
     columns = [row[1] for row in cur.fetchall()]
-
+    
     needed_cols = [
         ("battle_type", "TEXT DEFAULT 'DBM'"),
         ("mirror_type", "TEXT DEFAULT 'OFF/MIR'"),
@@ -118,7 +118,7 @@ def init_db():
     for col_name, col_def in needed_cols:
         if col_name not in columns:
             cur.execute(f"ALTER TABLE scores ADD COLUMN {col_name} {col_def}")
-
+            
     cur.execute("UPDATE scores SET user_id = 1 WHERE user_id IS NULL")
 
     # Create chart_votes table for tier voting & comment system
@@ -808,7 +808,7 @@ def list_scores(
 
     query = """
         SELECT sc.*,
-               CASE
+               CASE 
                    WHEN sc.source = 'streaming' OR sc.image_path LIKE 'stream:%' THEN 'streaming'
                    WHEN sc.source = 'photo' THEN 'photo'
                    WHEN sc.source = 'manual' THEN 'manual'
@@ -828,7 +828,7 @@ def list_scores(
                CASE WHEN sc.battle_type IN ('DBR', 'DBM') THEN (c.notes * 4) ELSE (c.notes * 2) END as max_ex
         FROM scores_normal_view sc
         JOIN songs s ON sc.song_key = s.key
-        JOIN charts c ON sc.song_key = c.song_key
+        JOIN charts c ON sc.song_key = c.song_key 
              AND c.style = (CASE WHEN sc.battle_type IN ('DBR', 'DBM') THEN 'SP' ELSE 'DP' END)
              AND c.difficulty = sc.difficulty
         WHERE sc.user_id = ?
@@ -1144,7 +1144,7 @@ def get_dbr_table(
                s.title AS base_title,
                s.subtitle,
                COALESCE(NULLIF(s.full_title, ''), s.title) AS song_title,
-               CASE
+               CASE 
                    WHEN sc.source = 'streaming' OR sc.image_path LIKE 'stream:%' THEN 'streaming'
                    WHEN sc.source = 'photo' THEN 'photo'
                    WHEN sc.source = 'manual' THEN 'manual'
@@ -1473,7 +1473,7 @@ def get_dbm_table(
                s.title AS base_title,
                s.subtitle,
                COALESCE(NULLIF(s.full_title, ''), s.title) AS song_title,
-               CASE
+               CASE 
                    WHEN sc.source = 'streaming' OR sc.image_path LIKE 'stream:%' THEN 'streaming'
                    WHEN sc.source = 'photo' THEN 'photo'
                    WHEN sc.source = 'manual' THEN 'manual'
@@ -1488,9 +1488,10 @@ def get_dbm_table(
         LEFT JOIN scores_normal_view sc ON c.song_key = sc.song_key AND c.difficulty = sc.difficulty AND sc.battle_type = 'DBM' AND sc.user_id = ?
         {where_sql}
         ORDER BY
-            CASE WHEN d.table_name LIKE '%10%' THEN 1
-                 WHEN d.table_name LIKE '%9%' THEN 2
-                 ELSE 3 END ASC,
+            CASE WHEN d.table_name LIKE '%11%' THEN 1
+                 WHEN d.table_name LIKE '%10%' THEN 2
+                 WHEN d.table_name LIKE '%9%' THEN 3
+                 ELSE 4 END ASC,
             d.tier_order ASC,
             c.level DESC,
             s.full_title ASC
@@ -1694,7 +1695,7 @@ def get_dbm_table(
         output_tiers.append(tier_summary)
 
     tables_list = []
-    for tbl_name in ["☆10 DBM 难易度表", "☆9 DBM 难易度表", "未划分"]:
+    for tbl_name in ["☆11 DBM 难易度表", "☆10 DBM 难易度表", "☆9 DBM 难易度表", "未划分"]:
         if tbl_name in table_stats_map:
             ts = table_stats_map[tbl_name]
             tables_list.append({
@@ -1735,6 +1736,7 @@ DBR_TIERS_ORDERED = [
     "Я7", "Я8", "Я9", "Я10",
     "ЯЯ1", "ЯЯ2", "ЯЯ3", "ЯЯ4", "ЯЯ5", "ЯЯ6", "ЯЯ7"
 ]
+DBM_11_TIERS_ORDERED = ["-2", "-1", "⓪", "①", "②", "③", "④", "⑤", "⑥"]
 DBM_10_TIERS_ORDERED = ["-2", "-1", "⓪", "①", "②", "③", "④", "⑤"]
 DBM_9_TIERS_ORDERED = ["-2", "-1", "⓪", "①", "②", "③", "④", "⑤", "⑥"]
 
@@ -1749,6 +1751,7 @@ DBR_TIER_MAP = {
     "Я-4": (22, "入门篇"), "未划分": (99, "未划分")
 }
 
+DBM_11_TIER_ORDER = {"⑥": 1, "⑤": 2, "④": 3, "③": 4, "②": 5, "①": 6, "⓪": 7, "-1": 8, "-2": 9, "未划分": 99}
 DBM_10_TIER_ORDER = {"⑤": 1, "④": 2, "③": 3, "②": 4, "①": 5, "⓪": 6, "-1": 7, "-2": 8, "未划分": 99}
 DBM_9_TIER_ORDER = {"⑥": 1, "⑤": 2, "④": 3, "③": 4, "②": 5, "①": 6, "⓪": 7, "-1": 8, "-2": 9, "未划分": 99}
 
@@ -1816,8 +1819,8 @@ def _resolve_chart_tier_info(conn, song_key: str, difficulty: str, table_type: s
             for t in ordered:
                 allowed_tiers.append({"tier": t, "offset": 0, "label": t})
     else:
-        ordered = DBM_10_TIERS_ORDERED if (level == 10) else (DBM_9_TIERS_ORDERED if level == 9 else DBM_10_TIERS_ORDERED)
-        prefix = "10DBM" if level == 10 else ("9DBM" if level == 9 else "DBM")
+        ordered = DBM_11_TIERS_ORDERED if (level == 11) else (DBM_10_TIERS_ORDERED if (level == 10) else (DBM_9_TIERS_ORDERED if level == 9 else DBM_10_TIERS_ORDERED))
+        prefix = "11DBM" if level == 11 else ("10DBM" if level == 10 else ("9DBM" if level == 9 else "DBM"))
         if not is_unassigned and current_tier in ordered:
             curr_idx = ordered.index(current_tier)
             for offset in range(-2, 3):
@@ -2075,7 +2078,7 @@ def apply_tier_change(req: ApplyTierChangeRequest, request: Request):
         row = cur.fetchone()
         old_tier = row["tier"] if row else "未划分"
 
-        tier_order = DBM_10_TIER_ORDER.get(new_tier, 50) if ch_row["level"] == 10 else DBM_9_TIER_ORDER.get(new_tier, 50)
+        tier_order = DBM_11_TIER_ORDER.get(new_tier, 50) if ch_row["level"] == 11 else (DBM_10_TIER_ORDER.get(new_tier, 50) if ch_row["level"] == 10 else DBM_9_TIER_ORDER.get(new_tier, 50))
         cur.execute("""
             UPDATE dbm_difficulty
             SET tier = ?, tier_order = ?
@@ -2158,7 +2161,7 @@ def _run_background_video_scan(task_id: str, req: VideoScanRequest):
         if req.auto_save and results:
             from core_engine.score_upsert import save_scores_batch
             saved_count = save_scores_batch(DB_PATH, results, user_id=req.user_id or "MAIN")
-
+        
         video_scan_tasks[task_id].update({
             "status": "completed",
             "percent": 100,
@@ -2178,7 +2181,7 @@ def _run_background_video_scan(task_id: str, req: VideoScanRequest):
 def start_video_scan(req: VideoScanRequest):
     if not req.url or not req.start_time or not req.end_time:
         raise HTTPException(status_code=400, detail="Missing url, start_time or end_time")
-
+    
     task_id = str(uuid.uuid4())
     video_scan_tasks[task_id] = {
         "status": "starting",
