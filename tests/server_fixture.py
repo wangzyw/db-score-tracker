@@ -1,4 +1,4 @@
-"""Run the application with an isolated schema, temporary uploads and a mock OBS bridge."""
+"""Run the application with an isolated schema and temporary uploads."""
 import importlib.util
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -6,7 +6,6 @@ import re
 import shutil
 import sqlite3
 import tempfile
-from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -28,7 +27,6 @@ def isolated_server():
             conn.execute("ALTER TABLE scores ADD COLUMN source TEXT")
         spec = importlib.util.spec_from_file_location("test_iidx_server", path)
         server = importlib.util.module_from_spec(spec)
-        with patch("core_engine.obs_bridge.OBSAutoBridge"):
-            spec.loader.exec_module(server)
+        spec.loader.exec_module(server)
         with TestClient(server.app) as client:
             yield server, client, temporary

@@ -10,7 +10,6 @@ from contextlib import closing
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
@@ -44,8 +43,7 @@ class ProvenLamps(unittest.TestCase):
                 c.execute("INSERT INTO dbr_difficulty VALUES (1,1,'harmony','ANOTHER','Я0',1,'H','入门篇',0)")
             spec=importlib.util.spec_from_file_location("scratch_iidx_server",tmp/"server/main.py")
             app=importlib.util.module_from_spec(spec)
-            with patch("core_engine.obs_bridge.OBSAutoBridge"):
-                spec.loader.exec_module(app)
+            spec.loader.exec_module(app)
             with closing(sqlite3.connect(db)) as c, c:
                 c.execute("INSERT INTO users (id,dj_name) VALUES (2,'Tester2')")
                 c.execute("""INSERT INTO scores (user_id,song_key,style,difficulty,battle_type,score,has_ascr,true_lamp,source)

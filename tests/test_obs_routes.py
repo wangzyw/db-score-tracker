@@ -1,30 +1,24 @@
-"""Verify the OBS routes on the assembled application."""
+"""OBS recognition runs in the native plugin or browser dock."""
 import unittest
+from pathlib import Path
 
 from tests.server_fixture import isolated_server
 
 
 class ObsRoutes(unittest.TestCase):
-    def test_status_and_source(self):
+    def test_dock_served_without_legacy_scanner(self):
+        static = Path(__file__).resolve().parents[1] / "server" / "static"
         with isolated_server() as (server, client, _):
-            # FastAPI versions may inline router routes or retain a nested router.
-            def endpoints(router):
-                for route in router.routes:
-                    if hasattr(route, "original_router"):
-                        yield from endpoints(route.original_router)
-                    else:
-                        for method in getattr(route, "methods", ()) or ():
-                            yield method, route.path
-
-            registered = list(endpoints(server.app))
-            self.assertEqual(registered.count(("GET", "/api/obs/status")), 1)
-            self.assertEqual(registered.count(("POST", "/api/obs/source")), 1)
-            bridge = server.obs_bridge
-            bridge.get_status.return_value = {"connected": True, "sources": ["Video"]}
-            self.assertEqual(client.get("/api/obs/status").json(), bridge.get_status.return_value)
-            bridge.get_status.assert_called_once_with()
-            self.assertEqual(client.post("/api/obs/source").status_code, 422)
-            bridge.set_target_source.assert_not_called()
-            reply = client.post("/api/obs/source", params={"source": "Video"})
-            self.assertEqual(reply.json(), {"success": True, "target_source": "Video"})
-            bridge.set_target_source.assert_called_once_with("Video")
+            (Path(server.STATIC_DIR) / "obs-dock.html").write_bytes((static / "obs-dock.html").read_bytes())
+            dock = client.get("/obs-dock")
+            self.assertEqual(dock.status_code, 200)
+            self.assertIn("/obs-stream-engine.js", dock.text)
+            self.assertIn("/api/scores", dock.text)
+            paths = server.app.openapi()["paths"]
+            self.assertIn("post", paths["/api/scores"])
+            self.assertIn("/api/auth/api-token", paths)
+            self.assertIn("/api/ocr-feedback", paths)
+            for path in paths:
+                self.assertFalse(path.startswith(("/api/live/", "/api/video/", "/api/obs/")), path)
+            self.assertNotIn("/api/obs-plugin/download", paths)
+            self.assertNotIn("/obs-overlay", paths)

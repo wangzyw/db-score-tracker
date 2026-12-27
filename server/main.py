@@ -4,23 +4,20 @@ IIDX Score Tracker & Scanner Backend (Battle DBR / DBM Specialized)
 FastAPI server providing REST API for:
 - BATTLE score saving (DBR vs DBM, Mirror configs, True Lamp evaluation)
 - Song library with tags (ac_current, home_infinitas, deleted, cs_only)
-- OCR recognition of result screen images
+- Feedback collection for browser-local recognition
 - Player score management & stats
 - Static web dashboard
 """
 
 import os
-import re
+import uuid
 import sys
 import gzip
 import json
-import shutil
 import sqlite3
 import unicodedata
-import cv2
-import numpy as np
 from datetime import datetime, timezone
-from typing import Optional, List
+from typing import Optional
 from fastapi import FastAPI, Request, UploadFile, File, Form, Query, HTTPException, Depends
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -33,11 +30,8 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(PROJECT_ROOT)
 
 from core_engine.score_input import judgment_fields
-from core_engine.live_tracker import LiveStreamTracker
-from core_engine.obs_bridge import OBSAutoBridge
 from core_engine.dbm_no_ascr import ensure_schema as ensure_no_ascr_schema, normalize_ingest_ascr, public_guide_lamps
 from core_engine.score_projection import ensure_normal_score_view, MANUAL_OVERRIDE
-from server.routes.obs import create_obs_router
 from server.auth import (
     SESSION_COOKIE_NAME,
     clear_session_cookie,
@@ -84,9 +78,6 @@ STATIC_DIR = os.path.join(PROJECT_ROOT, "server", "static")
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(STATIC_DIR, exist_ok=True)
-
-live_tracker = LiveStreamTracker(DB_PATH)
-obs_bridge = OBSAutoBridge(live_tracker)
 
 def init_db():
     conn = sqlite3.connect(DB_PATH)
@@ -518,47 +509,6 @@ def auth_rotate_api_token(request: Request):
     conn.commit()
     conn.close()
     return {"success": True, "api_token": token, "user_id": me["id"]}
-
-
-@app.get("/api/obs-plugin/download")
-def download_obs_plugin(request: Request):
-    """Serve a personalized standalone OBS Auto-Pusher Python plugin with the user's API token pre-filled."""
-    me = require_auth(request, DB_PATH)
-    token = me.get("api_token") or ""
-    if not token:
-        token = generate_api_token()
-        conn = get_db()
-        conn.execute("UPDATE users SET api_token = ? WHERE id = ?", (token, me["id"]))
-        conn.commit()
-        conn.close()
-
-    tpl_path = os.path.join(PROJECT_ROOT, "server", "templates", "iidx_dog_obs_pusher.py")
-    if not os.path.exists(tpl_path):
-        raise HTTPException(status_code=500, detail="OBS 插件模板文件缺失")
-
-    with open(tpl_path, "r", encoding="utf-8") as f:
-        code = f.read()
-
-    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
-    host = request.headers.get("host") or "iidx.dog"
-    server_url = f"{proto}://{host}"
-    safe_dj = re.sub(r"[^a-zA-Z0-9_-]", "_", me["dj_name"] or "player")
-
-    code = (
-        code.replace("__SERVER_URL__", server_url)
-        .replace("__USER_ID__", str(me["id"]))
-        .replace("__DJ_NAME__", (me["dj_name"] or "PLAYER").replace('"', '\\"'))
-        .replace("__API_TOKEN__", token)
-    )
-
-    return Response(
-        content=code.encode("utf-8"),
-        media_type="text/x-python; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="iidx_dog_obs_pusher_{safe_dj}.py"',
-            "Cache-Control": "no-store",
-        },
-    )
 
 
 @app.post("/api/users")
@@ -2117,163 +2067,6 @@ def apply_tier_change(req: ApplyTierChangeRequest, request: Request):
         "new_tier": new_tier,
         "archived_comments_count": len(active_comments)
     }
-
-# =========================================================================
-# Livestream / VOD Score Scanner API
-# =========================================================================
-import uuid
-import threading
-from core_engine.video_scanner import IIDXVideoScanner
-
-video_scanner = IIDXVideoScanner(DB_PATH)
-video_scan_tasks = {}
-
-class VideoScanRequest(BaseModel):
-    url: str
-    start_time: str
-    end_time: str
-    user_id: Optional[str] = "MAIN"
-    auto_save: Optional[bool] = True
-
-class VideoSaveRequest(BaseModel):
-    results: List[dict]
-    user_id: Optional[str] = "MAIN"
-
-def _run_background_video_scan(task_id: str, req: VideoScanRequest):
-    def on_progress(p):
-        video_scan_tasks[task_id].update(p)
-
-    try:
-        results = video_scanner.scan_youtube_vod_range(
-            youtube_url=req.url,
-            start_time_str=req.start_time,
-            end_time_str=req.end_time,
-            progress_callback=on_progress,
-            max_workers=10
-        )
-        saved_count = 0
-        if req.auto_save and results:
-            from core_engine.score_upsert import save_scores_batch
-            saved_count = save_scores_batch(DB_PATH, results, user_id=req.user_id or "MAIN")
-        
-        video_scan_tasks[task_id].update({
-            "status": "completed",
-            "percent": 100,
-            "message": f"✅ 录播切片解析完成！共提取 {len(results)} 首结算成绩" + (f"，已自动存库 {saved_count} 首" if req.auto_save else ""),
-            "results": results,
-            "saved_count": saved_count
-        })
-    except Exception as e:
-        video_scan_tasks[task_id].update({
-            "status": "error",
-            "percent": 0,
-            "message": f"录播扫描失败: {str(e)}",
-            "results": []
-        })
-
-@app.post("/api/video/scan")
-def start_video_scan(req: VideoScanRequest):
-    if not req.url or not req.start_time or not req.end_time:
-        raise HTTPException(status_code=400, detail="Missing url, start_time or end_time")
-    
-    task_id = str(uuid.uuid4())
-    video_scan_tasks[task_id] = {
-        "status": "starting",
-        "percent": 0,
-        "message": "正在初始化录播切片扫描...",
-        "results": [],
-        "url": req.url,
-        "start_time": req.start_time,
-        "end_time": req.end_time
-    }
-    th = threading.Thread(target=_run_background_video_scan, args=(task_id, req), daemon=True)
-    th.start()
-    return {"success": True, "task_id": task_id}
-
-@app.get("/api/video/status/{task_id}")
-def get_video_scan_status(task_id: str):
-    task = video_scan_tasks.get(task_id)
-    if not task:
-        raise HTTPException(status_code=404, detail="Task not found")
-    return task
-
-@app.post("/api/video/save")
-def save_video_results(req: VideoSaveRequest):
-    if not req.results:
-        return {"success": True, "saved_count": 0}
-    from core_engine.score_upsert import save_scores_batch
-    saved_count = save_scores_batch(DB_PATH, req.results, user_id=req.user_id or "MAIN")
-    return {"success": True, "saved_count": saved_count}
-
-@app.get("/obs-overlay")
-def get_obs_overlay_page():
-    """Serves the OBS Studio Browser Source transparent overlay page."""
-    overlay_path = os.path.join(STATIC_DIR, "obs_overlay.html")
-    return FileResponse(overlay_path)
-
-@app.get("/api/live/state")
-def get_live_state():
-    """Returns the current real-time live stream / OBS overlay state."""
-    return live_tracker.get_status()
-
-@app.get("/api/live/poll_event")
-def poll_live_event(since_id: int = 0, timeout: float = 25.0):
-    """Long-polls for the next key live event (song_enter / song_result)."""
-    return live_tracker.wait_next_event(since_id=since_id, timeout=timeout)
-
-@app.post("/api/live/mode")
-def set_live_mode(mode: str = Query(..., description="DBR or DBM")):
-    """Manually switches the active battle mode (DBR / DBM)."""
-    m = mode.upper()
-    if m in ["DBR", "DBM", "DP"]:
-        live_tracker.active_battle_mode = m
-        if live_tracker.current_song:
-            live_tracker.current_song["battle_type"] = m
-            sk = live_tracker.current_song.get("song_key")
-            diff = live_tracker.current_song.get("difficulty", "ANOTHER")
-            if sk:
-                tiers = live_tracker.get_tier_info(sk, diff)
-                live_tracker.current_song["dbr_tier"] = tiers.get("dbr")
-                live_tracker.current_song["dbm_tier"] = tiers.get("dbm")
-            live_tracker._emit("song_enter", live_tracker.current_song)
-        return {"success": True, "mode": m}
-    raise HTTPException(status_code=400, detail="Mode must be DBR, DBM, or DP")
-
-@app.post("/api/live/feed_frame")
-async def feed_live_frame(file: UploadFile = File(...)):
-    """Receives a live broadcast frame (from OBS script / capture card) and drives the state machine in memory."""
-    content = await file.read()
-    arr = np.frombuffer(content, dtype=np.uint8)
-    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-    if img is not None:
-        cv2.imwrite('/tmp/live_now.png', img)
-        st = live_tracker.process_frame(img)
-    else:
-        st = live_tracker.get_status()
-    return {"success": True, "state": st}
-
-app.include_router(create_obs_router(obs_bridge))
-
-@app.post("/api/live/simulate")
-def simulate_live_step(step: str = Query("splash", description="splash | playing | result | idle")):
-    """Simulates live stream lifecycle for testing OBS Studio browser source."""
-    if step == "splash":
-        # Simulate loading splash screen
-        img_path = "/Users/wangzeyu/.gemini/antigravity/brain/b53c5dd3-406c-4152-9106-bcc6fcbd9ebe/.user_uploaded/media_1795129382124_0e4c767a.jpg"
-        st = live_tracker.process_frame(img_path, save_to_db=False)
-    elif step == "playing":
-        # Simulate playing HUD
-        img_path = "/Users/wangzeyu/.gemini/antigravity/brain/b53c5dd3-406c-4152-9106-bcc6fcbd9ebe/.user_uploaded/media_1795129428380_72dc7cbe.jpg"
-        st = live_tracker.process_frame(img_path, save_to_db=False)
-    elif step == "result":
-        # Simulate result screen
-        img_path = "/Users/wangzeyu/.gemini/antigravity/brain/b53c5dd3-406c-4152-9106-bcc6fcbd9ebe/.user_uploaded/media_1795129548329_055540df.jpg"
-        st = live_tracker.process_frame(img_path, save_to_db=False)
-    else:
-        live_tracker.state = "IDLE"
-        live_tracker.current_song = None
-        st = live_tracker.get_status()
-    return {"success": True, "state": st}
 
 OCR_FEEDBACK_DIR = os.path.join(os.path.dirname(DB_PATH), "ocr_feedback")
 _OCR_FEEDBACK_RATE: dict = {}

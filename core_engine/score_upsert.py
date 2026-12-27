@@ -17,7 +17,6 @@ Rules per (user_id, song_key, style, difficulty, battle_type, has_ascr):
 
 import sqlite3
 from typing import Any, Dict, Optional
-from core_engine.score_input import scanned_score_fields
 from core_engine.score_projection import MANUAL_OVERRIDE
 
 
@@ -310,39 +309,3 @@ def upsert_best_score(cur: sqlite3.Cursor, data: Dict[str, Any]) -> int:
             ),
         )
     return score_id
-
-
-def save_scores_batch(db_path: str, results: list, user_id: Any = 1) -> int:
-    """Batch-upserts a list of scanned/parsed score dicts into SQLite using upsert_best_score."""
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
-    if isinstance(user_id, str):
-        cur.execute("SELECT id FROM users WHERE dj_name = ?", (user_id,))
-        u_row = cur.fetchone()
-        user_id = u_row[0] if u_row else 1
-
-    saved = 0
-    for r in results:
-        if not r.get("title") or not r.get("ex_score"):
-            continue
-        true_lamp = r.get("true_lamp", "CLEAR")
-        upsert_best_score(cur, {
-            "user_id": user_id,
-            "song_key": r.get("song_key") or r.get("title"),
-            **scanned_score_fields(r),
-            "battle_type": r.get("battle_type", "DBR"),
-            "mirror_type": r.get("mirror_type", "RAN/RAN"),
-            "mirror_desc": r.get("mirror_desc", "随机 (DBR: 1P/2P RAN)"),
-            "displayed_lamp": r.get("displayed_lamp", true_lamp),
-            "true_lamp": true_lamp,
-            "clear_lamp": true_lamp,
-            "lamp_reason": r.get("lamp_reason", "VOD 切片自动识别"),
-            "dj_level": r.get("dj_level"),
-            "score_rate": r.get("score_rate"),
-            "play_options": ", ".join(r.get("options", [])),
-            "image_path": r.get("image_path") or "stream://live",
-        })
-        saved += 1
-    conn.commit()
-    conn.close()
-    return saved

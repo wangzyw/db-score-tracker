@@ -8,7 +8,6 @@ from contextlib import closing
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -39,8 +38,7 @@ class ChartVoteLevels(unittest.TestCase):
                     c.execute("INSERT INTO dbr_difficulty VALUES (?,?,'ANOTHER',?,'外星人篇',1,0)",(cid,title,rank))
             spec = importlib.util.spec_from_file_location("scratch_iidx_chart_votes", temp / "server/main.py")
             module = importlib.util.module_from_spec(spec)
-            with patch("core_engine.obs_bridge.OBSAutoBridge"):
-                spec.loader.exec_module(module)
+            spec.loader.exec_module(module)
             module.require_auth = lambda request, db_path: {"id": 1, "dj_name": "MAIN"}
             client = TestClient(module.app)
 
