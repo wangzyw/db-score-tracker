@@ -57,14 +57,10 @@ function setCurrentUser(id, name, isManualSpectate = false) {
   updateUserDisplay();
   loadScores();
   currentDbrData = null;
-  currentDbm9Data = null;
-  currentDbm10Data = null;
-  currentDbm11Data = null;
+  dbmTables.forEach(table => table.invalidate());
   const activeTab = document.querySelector(".tab-pane.active")?.id;
   if (activeTab === "tab-dbr") loadDbrTable();
-  else if (activeTab === "tab-dbm9") loadDbm9Table();
-  else if (activeTab === "tab-dbm10") loadDbm10Table();
-  else if (activeTab === "tab-dbm11") loadDbm11Table();
+  else dbmForTab(activeTab)?.load();
 }
 
 function updateUserDisplay() {
@@ -133,9 +129,7 @@ async function initAuthState() {
   if (getCurrentUserId() !== prevUid) {
     loadScores();
     currentDbrData = null;
-    currentDbm9Data = null;
-    currentDbm10Data = null;
-    currentDbm11Data = null;
+    dbmTables.forEach(table => table.invalidate());
   }
 }
 
@@ -619,15 +613,8 @@ function switchTab(tabId) {
   if (tabId === "tab-dbr" && !currentDbrData) {
     loadDbrTable();
   }
-  if (tabId === "tab-dbm9" && !currentDbm9Data) {
-    loadDbm9Table();
-  }
-  if (tabId === "tab-dbm10" && !currentDbm10Data) {
-    loadDbm10Table();
-  }
-  if (tabId === "tab-dbm11" && !currentDbm11Data) {
-    loadDbm11Table();
-  }
+  const dbm = dbmForTab(tabId);
+  if (dbm && !dbm.data) dbm.load();
   if (tabId === "tab-library" && !isLibraryLoaded) {
     isLibraryLoaded = true;
     loadLibrary();
@@ -2143,9 +2130,7 @@ async function saveScoreData(d, {signal, refresh = true} = {}) {
 function refreshAfterScoreUpload() {
   loadScores();
   currentDbrData = null;
-  currentDbm9Data = null;
-  currentDbm10Data = null;
-  currentDbm11Data = null;
+  dbmTables.forEach(table => table.invalidate());
 }
 
 // Debug observations are delivered only by an in-memory callback; neither the
@@ -3231,6 +3216,23 @@ function getVersionSortOrder(version) {
   return Number(version);
 }
 
+function matchChartLamp(ch, filter) {
+  switch (filter) {
+    case "green_cleared": return ch.rank >= 3;
+    case "cleared": return ch.rank >= 2;
+    case "not_cleared": return ch.rank < 2;
+    case "noplay": return ch.lamp === "NO_PLAY";
+    case "failed": return ch.lamp === "FAILED";
+    case "assist": return ch.lamp === "A-CLEAR";
+    case "easy": return ch.lamp === "E-CLEAR";
+    case "clear": return ch.lamp === "CLEAR";
+    case "hard": return ["H-CLEAR", "EXH", "FC"].includes(ch.lamp);
+    case "exh": return ch.lamp === "EXH" || ch.lamp === "FC";
+    case "fc": return ch.lamp === "FC";
+    default: return true;
+  }
+}
+
 function matchChartAvail(ch, availMode) {
   if (!availMode || availMode === "ALL") return true;
   if (availMode === "AC_PLAYABLE") return Boolean(ch.in_ac || ch.availability === "AC");
@@ -3564,21 +3566,7 @@ function renderDbrTiers() {
       if (!matchChartAvail(ch, currentDbrAvail)) return false;
       if (currentDbrVersion && String(ch.version) !== String(currentDbrVersion)) return false;
       if (!matchChartSearchText(ch, currentDbrSearch)) return false;
-      if (currentDbrLamp) {
-        const l = currentDbrLamp;
-        if (l === "green_cleared" && ch.rank < 3) return false;
-        if (l === "cleared" && ch.rank < 2) return false;
-        if (l === "not_cleared" && ch.rank >= 2) return false;
-        if (l === "noplay" && ch.lamp !== "NO_PLAY") return false;
-        if (l === "failed" && ch.lamp !== "FAILED") return false;
-        if (l === "assist" && ch.lamp !== "A-CLEAR") return false;
-        if (l === "easy" && ch.lamp !== "E-CLEAR") return false;
-        if (l === "clear" && ch.lamp !== "CLEAR") return false;
-        if (l === "hard" && ch.lamp !== "H-CLEAR" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
-        if (l === "exh" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
-        if (l === "fc" && ch.lamp !== "FC") return false;
-      }
-      return true;
+      return matchChartLamp(ch, currentDbrLamp);
     }), currentDbrSort);
 
     const st = dyn.tierStats[t.tier] || t;
@@ -4061,13 +4049,7 @@ async function setQuickLamp(lamp) {
       loadChartVotesAndRender("modal-tier-vote-container", songKey, difficulty, battleType, true);
 
       if (isDbm) {
-        if (selectedModalChart.level === 11 || (selectedModalChart.chapter && selectedModalChart.chapter.includes("11"))) {
-          loadDbm11Table();
-        } else if (selectedModalChart.level === 10 || (selectedModalChart.chapter && selectedModalChart.chapter.includes("10"))) {
-          loadDbm10Table();
-        } else {
-          loadDbm9Table();
-        }
+        dbmForChart(selectedModalChart).load();
       } else {
         loadDbrTable();
       }
@@ -4212,9 +4194,7 @@ async function confirmModalRecognition() {
       );
     }
     if (selectedModalChart.context === "DBM") {
-      if (selectedModalChart.chapter && selectedModalChart.chapter.includes("11")) loadDbm11Table();
-      else if (selectedModalChart.chapter && selectedModalChart.chapter.includes("10")) loadDbm10Table();
-      else loadDbm9Table();
+      dbmForChart(selectedModalChart).load();
     } else {
       loadDbrTable();
     }
@@ -4298,693 +4278,21 @@ function goToScannerWithSong() {
 
 
 // ==============================================================
-// TAB: DBM ☆9 & ☆10 DIFFICULTY TABLES (小狗狗DBM難易度表 - 独立分Tab)
-// ==============================================================
+// DBM tabs share a controller but keep filters and loaded data per level.
+const dbmTables = [9, 10, 11].map(level => createDbmTable(level, {
+  getCurrentUserId, ensureVersionSelectPopulated, renderLampStackedBar,
+  computeDynamicStats, sortTierCharts, matchChartAvail, matchChartSearchText, matchChartLamp,
+  renderDbmChartCard, escapeHtml, openBingoModal
+}));
 
-let currentDbm9Data = null;
-let currentDbm9Lamp = "";
-let currentDbm9Search = "";
-let currentDbm9Avail = "AC_PLAYABLE";
-let currentDbm9Version = "";
-let currentDbm9Sort = "level_title";
-let dbm9TierCollapsed = { "未划分": true };
-let unassignedDbm9Limit = 80;
-
-let currentDbm10Data = null;
-let currentDbm10Lamp = "";
-let currentDbm10Search = "";
-let currentDbm10Avail = "AC_PLAYABLE";
-let currentDbm10Version = "";
-let currentDbm10Sort = "level_title";
-let dbm10TierCollapsed = { "未划分": true };
-let unassignedDbm10Limit = 80;
-
-let currentDbm11Data = null;
-let currentDbm11Lamp = "";
-let currentDbm11Search = "";
-let currentDbm11Avail = "AC_PLAYABLE";
-let currentDbm11Version = "";
-let currentDbm11Sort = "level_title";
-let dbm11TierCollapsed = { "未划分": true };
-let unassignedDbm11Limit = 80;
-
-// ------------------- DBM ☆9 TABLE -------------------
-
-async function loadDbm9Table() {
-  ensureVersionSelectPopulated("dbm9-version-select");
-  const container = document.getElementById("dbm9-tiers-container");
-  if (!currentDbm9Data) {
-    container.innerHTML = `
-      <div style="text-align: center; padding: 3rem; color: var(--text-secondary);">
-        <div class="spinner"></div>
-        <div style="margin-top: 1rem;">正在加载 ☆9 DBM 难易度表数据...</div>
-      </div>
-    `;
-  }
-
-  try {
-    const uid = getCurrentUserId();
-    const res = await fetch("/api/dbm-table?table_name=" + encodeURIComponent("☆9 DBM 难易度表") + "&user_id=" + uid);
-    const data = await res.json();
-    currentDbm9Data = data;
-    renderDbm9Tiers();
-  } catch (err) {
-    console.error("Failed to load DBM9 table:", err);
-    container.innerHTML = `
-      <div style="text-align: center; padding: 2rem; color: #ff5252;">
-        加载 ☆9 DBM 难易度表失败，请检查网络或后端状态。
-      </div>
-    `;
-  }
+function dbmForTab(id) {
+  return dbmTables.find(table => table.tabId === id);
 }
 
-function renderDbm9Overview(summary) {
-  if (!summary) return;
-  document.getElementById("dbm9-stat-total").innerText = summary.total_charts.toLocaleString();
-
-  renderLampStackedBar("dbm9-lamp-bar", summary.lamp_breakdown || {});
-}
-
-function renderDbm9TierNav(tiers, tierStats = {}) {
-  const navContainer = document.getElementById("dbm9-tier-nav");
-  if (!navContainer || !tiers) return;
-
-  navContainer.innerHTML = tiers.map(t => {
-    const chClass = t.tier === "未划分" ? "unassigned" : "adv";
-    const st = tierStats[t.tier] || t;
-    const isAllClear = st.total > 0 && st.green_cleared === st.total;
-    const extraClass = isAllClear ? " all-cleared" : "";
-
-    return `
-      <button class="tier-nav-pill ${chClass}${extraClass}" onclick="jumpToDbm9Tier('${t.tier}')" title="☆9 DBM ${t.tier}: 已绿灯通关 ${st.green_cleared}/${st.total}">
-        <span>${t.tier}</span>
-        <span style="font-size: 0.7rem; opacity: 0.85;">${st.green_cleared}/${st.total}</span>
-      </button>
-    `;
-  }).join("");
-}
-
-function onDbm9FilterChange() {
-  currentDbm9Lamp = document.getElementById("dbm9-lamp-select").value;
-  currentDbm9Avail = document.getElementById("dbm9-avail-select")?.value || "AC_PLAYABLE";
-  currentDbm9Version = document.getElementById("dbm9-version-select")?.value || "";
-  currentDbm9Sort = document.getElementById("dbm9-sort-select")?.value || "level_title";
-  renderDbm9Tiers();
-}
-
-function onDbm9SearchInput() {
-  const input = document.getElementById("dbm9-search-input");
-  currentDbm9Search = input.value.trim().toLowerCase();
-  document.getElementById("dbm9-clear-search").style.display = currentDbm9Search ? "block" : "none";
-  renderDbm9Tiers();
-}
-
-function clearDbm9Search() {
-  document.getElementById("dbm9-search-input").value = "";
-  currentDbm9Search = "";
-  document.getElementById("dbm9-clear-search").style.display = "none";
-  renderDbm9Tiers();
-}
-
-function jumpToDbm9Tier(tierName) {
-  dbm9TierCollapsed[tierName] = false;
-  renderDbm9Tiers();
-
-  setTimeout(() => {
-    const el = document.getElementById(`dbm9-tier-sec-${tierName}`);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-      el.style.borderColor = "var(--accent-gold)";
-      el.style.boxShadow = "0 0 15px rgba(255, 215, 0, 0.4)";
-      setTimeout(() => {
-        el.style.borderColor = "";
-        el.style.boxShadow = "";
-      }, 1500);
-    }
-  }, 50);
-}
-
-function toggleDbm9Tier(tierName) {
-  dbm9TierCollapsed[tierName] = !dbm9TierCollapsed[tierName];
-  const sec = document.getElementById(`dbm9-tier-sec-${tierName}`);
-  if (sec) {
-    if (dbm9TierCollapsed[tierName]) {
-      sec.classList.add("collapsed");
-    } else {
-      sec.classList.remove("collapsed");
-    }
-  }
-}
-
-function toggleAllDbm9Tiers(expand) {
-  (currentDbm9Data?.tiers || []).forEach(t => {
-    dbm9TierCollapsed[t.tier] = !expand;
-  });
-  renderDbm9Tiers();
-}
-
-function loadMoreUnassignedDbm9() {
-  unassignedDbm9Limit += 100;
-  renderDbm9Tiers();
-}
-
-function renderDbm9Tiers() {
-  const container = document.getElementById("dbm9-tiers-container");
-  if (!currentDbm9Data || !currentDbm9Data.tiers) return;
-
-  const tiers = currentDbm9Data.tiers;
-  const dyn = computeDynamicStats(tiers, currentDbm9Avail, currentDbm9Version, "", false);
-  renderDbm9Overview(dyn.summary);
-  renderDbm9TierNav(tiers, dyn.tierStats);
-
-  let visibleTiersHtml = [];
-
-  for (const t of tiers) {
-    const filteredCharts = sortTierCharts(t.charts.filter(ch => {
-      if (!matchChartAvail(ch, currentDbm9Avail)) return false;
-      if (currentDbm9Version && String(ch.version) !== String(currentDbm9Version)) return false;
-      if (!matchChartSearchText(ch, currentDbm9Search)) return false;
-      if (currentDbm9Lamp) {
-        const l = currentDbm9Lamp;
-        if (l === "green_cleared" && ch.rank < 3) return false;
-        if (l === "cleared" && ch.rank < 2) return false;
-        if (l === "not_cleared" && ch.rank >= 2) return false;
-        if (l === "noplay" && ch.lamp !== "NO_PLAY") return false;
-        if (l === "failed" && ch.lamp !== "FAILED") return false;
-        if (l === "assist" && ch.lamp !== "A-CLEAR") return false;
-        if (l === "easy" && ch.lamp !== "E-CLEAR") return false;
-        if (l === "clear" && ch.lamp !== "CLEAR") return false;
-        if (l === "hard" && ch.lamp !== "H-CLEAR" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
-        if (l === "exh" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
-        if (l === "fc" && ch.lamp !== "FC") return false;
-      }
-      return true;
-    }), currentDbm9Sort);
-
-    const st = dyn.tierStats[t.tier] || t;
-
-    if (filteredCharts.length === 0) {
-      continue;
-    }
-
-    const chBadgeClass = t.tier === "未划分" ? "unassigned" : "adv";
-    const isCollapsed = dbm9TierCollapsed[t.tier] ?? (t.tier === "未划分");
-    const collapsedClass = isCollapsed ? " collapsed" : "";
-
-    let displayCharts = filteredCharts;
-    let hasMoreUnassigned = false;
-    if (t.tier === "未划分" && filteredCharts.length > unassignedDbm9Limit) {
-      displayCharts = filteredCharts.slice(0, unassignedDbm9Limit);
-      hasMoreUnassigned = true;
-    }
-
-    const chartsHtml = displayCharts.map(ch => renderDbmChartCard(ch, t, "dbm9")).join("");
-
-    visibleTiersHtml.push(`
-      <div class="dbr-tier-section${collapsedClass}" id="dbm9-tier-sec-${t.tier}">
-        <div class="dbr-tier-header" onclick="toggleDbm9Tier('${t.tier}')">
-          <div class="tier-badge ${chBadgeClass}">☆9 DBM ${t.tier}</div>
-          <div class="tier-meta">
-            <span class="tier-chapter-tag">${t.table_name}</span>
-            <span class="tier-counts">
-              通关: <b>${st.green_cleared}</b> / ${st.total} (${st.green_clear_rate}%)
-              ${filteredCharts.length !== st.total ? `<span style="color: var(--accent-gold); font-size: 0.75rem; margin-left: 0.4rem;">(匹配 ${filteredCharts.length})</span>` : ""}
-            </span>
-          </div>
-
-          <div class="tier-progress-bar">
-            <div class="tier-progress-fill" style="width: ${st.green_clear_rate}%; background: linear-gradient(90deg, #ff9100, #ffd700);"></div>
-          </div>
-
-          <button type="button" class="tier-bingo-btn dbm" onclick="event.stopPropagation(); openBingoModal('DBM9', '${escapeHtml(t.tier)}')" title="从 ☆9 DBM ${escapeHtml(t.tier)} 随机抽歌创建 Bingo">
-            🎲 Bingo
-          </button>
-
-          <div class="tier-collapse-arrow">▼</div>
-        </div>
-
-        <div class="dbr-charts-grid">
-          ${chartsHtml}
-          ${hasMoreUnassigned ? `
-            <div style="grid-column: 1 / -1; text-align: center; padding: 1rem;">
-              <button class="btn-secondary" onclick="loadMoreUnassignedDbm9()">
-                ⬇️ 加载更多「未划分」☆9 曲目 (当前已显示 ${displayCharts.length} / ${filteredCharts.length} 首)
-              </button>
-            </div>
-          ` : ""}
-        </div>
-      </div>
-    `);
-  }
-
-  if (visibleTiersHtml.length === 0) {
-    container.innerHTML = `
-      <div style="text-align: center; padding: 3rem; color: var(--text-muted); background: var(--bg-card); border-radius: 8px;">
-        🔍 没有找到符合当前筛选条件的 ☆9 DBM 曲目。
-      </div>
-    `;
-  } else {
-    container.innerHTML = visibleTiersHtml.join("");
-  }
-}
-
-// ------------------- DBM ☆10 TABLE -------------------
-
-async function loadDbm10Table() {
-  ensureVersionSelectPopulated("dbm10-version-select");
-  const container = document.getElementById("dbm10-tiers-container");
-  if (!currentDbm10Data) {
-    container.innerHTML = `
-      <div style="text-align: center; padding: 3rem; color: var(--text-secondary);">
-        <div class="spinner"></div>
-        <div style="margin-top: 1rem;">正在加载 ☆10 DBM 难易度表数据...</div>
-      </div>
-    `;
-  }
-
-  try {
-    const uid = getCurrentUserId();
-    const res = await fetch("/api/dbm-table?table_name=" + encodeURIComponent("☆10 DBM 难易度表") + "&user_id=" + uid);
-    const data = await res.json();
-    currentDbm10Data = data;
-    renderDbm10Tiers();
-  } catch (err) {
-    console.error("Failed to load DBM10 table:", err);
-    container.innerHTML = `
-      <div style="text-align: center; padding: 2rem; color: #ff5252;">
-        加载 ☆10 DBM 难易度表失败，请检查网络或后端状态。
-      </div>
-    `;
-  }
-}
-
-function renderDbm10Overview(summary) {
-  if (!summary) return;
-  document.getElementById("dbm10-stat-total").innerText = summary.total_charts.toLocaleString();
-
-  renderLampStackedBar("dbm10-lamp-bar", summary.lamp_breakdown || {});
-}
-
-function renderDbm10TierNav(tiers, tierStats = {}) {
-  const navContainer = document.getElementById("dbm10-tier-nav");
-  if (!navContainer || !tiers) return;
-
-  navContainer.innerHTML = tiers.map(t => {
-    const chClass = t.tier === "未划分" ? "unassigned" : "kaiden";
-    const st = tierStats[t.tier] || t;
-    const isAllClear = st.total > 0 && st.green_cleared === st.total;
-    const extraClass = isAllClear ? " all-cleared" : "";
-
-    return `
-      <button class="tier-nav-pill ${chClass}${extraClass}" onclick="jumpToDbm10Tier('${t.tier}')" title="☆10 DBM ${t.tier}: 已绿灯通关 ${st.green_cleared}/${st.total}">
-        <span>${t.tier}</span>
-        <span style="font-size: 0.7rem; opacity: 0.85;">${st.green_cleared}/${st.total}</span>
-      </button>
-    `;
-  }).join("");
-}
-
-function onDbm10FilterChange() {
-  currentDbm10Lamp = document.getElementById("dbm10-lamp-select").value;
-  currentDbm10Avail = document.getElementById("dbm10-avail-select")?.value || "AC_PLAYABLE";
-  currentDbm10Version = document.getElementById("dbm10-version-select")?.value || "";
-  currentDbm10Sort = document.getElementById("dbm10-sort-select")?.value || "level_title";
-  renderDbm10Tiers();
-}
-
-function onDbm10SearchInput() {
-  const input = document.getElementById("dbm10-search-input");
-  currentDbm10Search = input.value.trim().toLowerCase();
-  document.getElementById("dbm10-clear-search").style.display = currentDbm10Search ? "block" : "none";
-  renderDbm10Tiers();
-}
-
-function clearDbm10Search() {
-  document.getElementById("dbm10-search-input").value = "";
-  currentDbm10Search = "";
-  document.getElementById("dbm10-clear-search").style.display = "none";
-  renderDbm10Tiers();
-}
-
-function jumpToDbm10Tier(tierName) {
-  dbm10TierCollapsed[tierName] = false;
-  renderDbm10Tiers();
-
-  setTimeout(() => {
-    const el = document.getElementById(`dbm10-tier-sec-${tierName}`);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-      el.style.borderColor = "var(--accent-gold)";
-      el.style.boxShadow = "0 0 15px rgba(255, 215, 0, 0.4)";
-      setTimeout(() => {
-        el.style.borderColor = "";
-        el.style.boxShadow = "";
-      }, 1500);
-    }
-  }, 50);
-}
-
-function toggleDbm10Tier(tierName) {
-  dbm10TierCollapsed[tierName] = !dbm10TierCollapsed[tierName];
-  const sec = document.getElementById(`dbm10-tier-sec-${tierName}`);
-  if (sec) {
-    if (dbm10TierCollapsed[tierName]) {
-      sec.classList.add("collapsed");
-    } else {
-      sec.classList.remove("collapsed");
-    }
-  }
-}
-
-function toggleAllDbm10Tiers(expand) {
-  (currentDbm10Data?.tiers || []).forEach(t => {
-    dbm10TierCollapsed[t.tier] = !expand;
-  });
-  renderDbm10Tiers();
-}
-
-function loadMoreUnassignedDbm10() {
-  unassignedDbm10Limit += 100;
-  renderDbm10Tiers();
-}
-
-function renderDbm10Tiers() {
-  const container = document.getElementById("dbm10-tiers-container");
-  if (!currentDbm10Data || !currentDbm10Data.tiers) return;
-
-  const tiers = currentDbm10Data.tiers;
-  const dyn = computeDynamicStats(tiers, currentDbm10Avail, currentDbm10Version, "", false);
-  renderDbm10Overview(dyn.summary);
-  renderDbm10TierNav(tiers, dyn.tierStats);
-
-  let visibleTiersHtml = [];
-
-  for (const t of tiers) {
-    const filteredCharts = sortTierCharts(t.charts.filter(ch => {
-      if (!matchChartAvail(ch, currentDbm10Avail)) return false;
-      if (currentDbm10Version && String(ch.version) !== String(currentDbm10Version)) return false;
-      if (!matchChartSearchText(ch, currentDbm10Search)) return false;
-      if (currentDbm10Lamp) {
-        const l = currentDbm10Lamp;
-        if (l === "green_cleared" && ch.rank < 3) return false;
-        if (l === "cleared" && ch.rank < 2) return false;
-        if (l === "not_cleared" && ch.rank >= 2) return false;
-        if (l === "noplay" && ch.lamp !== "NO_PLAY") return false;
-        if (l === "failed" && ch.lamp !== "FAILED") return false;
-        if (l === "assist" && ch.lamp !== "A-CLEAR") return false;
-        if (l === "easy" && ch.lamp !== "E-CLEAR") return false;
-        if (l === "clear" && ch.lamp !== "CLEAR") return false;
-        if (l === "hard" && ch.lamp !== "H-CLEAR" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
-        if (l === "exh" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
-        if (l === "fc" && ch.lamp !== "FC") return false;
-      }
-      return true;
-    }), currentDbm10Sort);
-
-    const st = dyn.tierStats[t.tier] || t;
-
-    if (filteredCharts.length === 0) {
-      continue;
-    }
-
-    const chBadgeClass = t.tier === "未划分" ? "unassigned" : "kaiden";
-    const isCollapsed = dbm10TierCollapsed[t.tier] ?? (t.tier === "未划分");
-    const collapsedClass = isCollapsed ? " collapsed" : "";
-
-    let displayCharts = filteredCharts;
-    let hasMoreUnassigned = false;
-    if (t.tier === "未划分" && filteredCharts.length > unassignedDbm10Limit) {
-      displayCharts = filteredCharts.slice(0, unassignedDbm10Limit);
-      hasMoreUnassigned = true;
-    }
-
-    const chartsHtml = displayCharts.map(ch => renderDbmChartCard(ch, t, "dbm10")).join("");
-
-    visibleTiersHtml.push(`
-      <div class="dbr-tier-section${collapsedClass}" id="dbm10-tier-sec-${t.tier}">
-        <div class="dbr-tier-header" onclick="toggleDbm10Tier('${t.tier}')">
-          <div class="tier-badge ${chBadgeClass}">☆10 DBM ${t.tier}</div>
-          <div class="tier-meta">
-            <span class="tier-chapter-tag">${t.table_name}</span>
-            <span class="tier-counts">
-              通关: <b>${st.green_cleared}</b> / ${st.total} (${st.green_clear_rate}%)
-              ${filteredCharts.length !== st.total ? `<span style="color: var(--accent-gold); font-size: 0.75rem; margin-left: 0.4rem;">(匹配 ${filteredCharts.length})</span>` : ""}
-            </span>
-          </div>
-
-          <div class="tier-progress-bar">
-            <div class="tier-progress-fill" style="width: ${st.green_clear_rate}%; background: linear-gradient(90deg, #ff9100, #ffd700);"></div>
-          </div>
-
-          <button type="button" class="tier-bingo-btn dbm" onclick="event.stopPropagation(); openBingoModal('DBM10', '${escapeHtml(t.tier)}')" title="从 ☆10 DBM ${escapeHtml(t.tier)} 随机抽歌创建 Bingo">
-            🎲 Bingo
-          </button>
-
-          <div class="tier-collapse-arrow">▼</div>
-        </div>
-
-        <div class="dbr-charts-grid">
-          ${chartsHtml}
-          ${hasMoreUnassigned ? `
-            <div style="grid-column: 1 / -1; text-align: center; padding: 1rem;">
-              <button class="btn-secondary" onclick="loadMoreUnassignedDbm10()">
-                ⬇️ 加载更多「未划分」☆10 曲目 (当前已显示 ${displayCharts.length} / ${filteredCharts.length} 首)
-              </button>
-            </div>
-          ` : ""}
-        </div>
-      </div>
-    `);
-  }
-
-  if (visibleTiersHtml.length === 0) {
-    container.innerHTML = `
-      <div style="text-align: center; padding: 3rem; color: var(--text-muted); background: var(--bg-card); border-radius: 8px;">
-        🔍 没有找到符合当前筛选条件的 ☆10 DBM 曲目。
-      </div>
-    `;
-  } else {
-    container.innerHTML = visibleTiersHtml.join("");
-  }
-}
-
-// ------------------- DBM ☆11 TABLE -------------------
-
-async function loadDbm11Table() {
-  ensureVersionSelectPopulated("dbm11-version-select");
-  const container = document.getElementById("dbm11-tiers-container");
-  if (!currentDbm11Data) {
-    container.innerHTML = `
-      <div style="text-align: center; padding: 3rem; color: var(--text-secondary);">
-        <div class="spinner"></div>
-        <div style="margin-top: 1rem;">正在加载 ☆11 DBM 难易度表数据...</div>
-      </div>
-    `;
-  }
-
-  try {
-    const uid = getCurrentUserId();
-    const res = await fetch("/api/dbm-table?table_name=" + encodeURIComponent("☆11 DBM 难易度表") + "&user_id=" + uid);
-    const data = await res.json();
-    currentDbm11Data = data;
-    renderDbm11Tiers();
-  } catch (err) {
-    console.error("Failed to load DBM11 table:", err);
-    container.innerHTML = `
-      <div style="text-align: center; padding: 2rem; color: #ff5252;">
-        加载 ☆11 DBM 难易度表失败，请检查网络或后端状态。
-      </div>
-    `;
-  }
-}
-
-function renderDbm11Overview(summary) {
-  if (!summary) return;
-  document.getElementById("dbm11-stat-total").innerText = summary.total_charts.toLocaleString();
-  renderLampStackedBar("dbm11-lamp-bar", summary.lamp_breakdown || {});
-}
-
-function renderDbm11TierNav(tiers, tierStats = {}) {
-  const navContainer = document.getElementById("dbm11-tier-nav");
-  if (!navContainer || !tiers) return;
-
-  navContainer.innerHTML = tiers.map(t => {
-    const chClass = t.tier === "未划分" ? "unassigned" : "kaiden";
-    const st = tierStats[t.tier] || t;
-    const isAllClear = st.total > 0 && st.green_cleared === st.total;
-    const extraClass = isAllClear ? " all-cleared" : "";
-
-    return `
-      <button class="tier-nav-pill ${chClass}${extraClass}" onclick="jumpToDbm11Tier('${t.tier}')" title="☆11 DBM ${t.tier}: 已绿灯通关 ${st.green_cleared}/${st.total}">
-        <span>${t.tier}</span>
-        <span style="font-size: 0.7rem; opacity: 0.85;">${st.green_cleared}/${st.total}</span>
-      </button>
-    `;
-  }).join("");
-}
-
-function onDbm11FilterChange() {
-  currentDbm11Lamp = document.getElementById("dbm11-lamp-select").value;
-  currentDbm11Avail = document.getElementById("dbm11-avail-select")?.value || "AC_PLAYABLE";
-  currentDbm11Version = document.getElementById("dbm11-version-select")?.value || "";
-  currentDbm11Sort = document.getElementById("dbm11-sort-select")?.value || "level_title";
-  renderDbm11Tiers();
-}
-
-function onDbm11SearchInput() {
-  const input = document.getElementById("dbm11-search-input");
-  currentDbm11Search = input.value.trim().toLowerCase();
-  document.getElementById("dbm11-clear-search").style.display = currentDbm11Search ? "block" : "none";
-  renderDbm11Tiers();
-}
-
-function clearDbm11Search() {
-  document.getElementById("dbm11-search-input").value = "";
-  currentDbm11Search = "";
-  document.getElementById("dbm11-clear-search").style.display = "none";
-  renderDbm11Tiers();
-}
-
-function jumpToDbm11Tier(tierName) {
-  dbm11TierCollapsed[tierName] = false;
-  renderDbm11Tiers();
-
-  setTimeout(() => {
-    const el = document.getElementById(`dbm11-tier-sec-${tierName}`);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-      el.style.borderColor = "var(--accent-gold)";
-      el.style.boxShadow = "0 0 15px rgba(255, 215, 0, 0.4)";
-      setTimeout(() => {
-        el.style.borderColor = "";
-        el.style.boxShadow = "";
-      }, 1500);
-    }
-  }, 50);
-}
-
-function toggleDbm11Tier(tierName) {
-  dbm11TierCollapsed[tierName] = !dbm11TierCollapsed[tierName];
-  const sec = document.getElementById(`dbm11-tier-sec-${tierName}`);
-  if (sec) {
-    if (dbm11TierCollapsed[tierName]) {
-      sec.classList.add("collapsed");
-    } else {
-      sec.classList.remove("collapsed");
-    }
-  }
-}
-
-function toggleAllDbm11Tiers(expand) {
-  (currentDbm11Data?.tiers || []).forEach(t => {
-    dbm11TierCollapsed[t.tier] = !expand;
-  });
-  renderDbm11Tiers();
-}
-
-function loadMoreUnassignedDbm11() {
-  unassignedDbm11Limit += 100;
-  renderDbm11Tiers();
-}
-
-function renderDbm11Tiers() {
-  const container = document.getElementById("dbm11-tiers-container");
-  if (!currentDbm11Data || !currentDbm11Data.tiers) return;
-
-  const tiers = currentDbm11Data.tiers;
-  const dyn = computeDynamicStats(tiers, currentDbm11Avail, currentDbm11Version, "", false);
-  renderDbm11Overview(dyn.summary);
-  renderDbm11TierNav(tiers, dyn.tierStats);
-
-  let visibleTiersHtml = [];
-
-  for (const t of tiers) {
-    const filteredCharts = sortTierCharts(t.charts.filter(ch => {
-      if (!matchChartAvail(ch, currentDbm11Avail)) return false;
-      if (currentDbm11Version && String(ch.version) !== String(currentDbm11Version)) return false;
-      if (!matchChartSearchText(ch, currentDbm11Search)) return false;
-      if (currentDbm11Lamp) {
-        const l = currentDbm11Lamp;
-        if (l === "green_cleared" && ch.rank < 3) return false;
-        if (l === "cleared" && ch.rank < 2) return false;
-        if (l === "not_cleared" && ch.rank >= 2) return false;
-        if (l === "noplay" && ch.lamp !== "NO_PLAY") return false;
-        if (l === "failed" && ch.lamp !== "FAILED") return false;
-        if (l === "assist" && ch.lamp !== "A-CLEAR") return false;
-        if (l === "easy" && ch.lamp !== "E-CLEAR") return false;
-        if (l === "clear" && ch.lamp !== "CLEAR") return false;
-        if (l === "hard" && ch.lamp !== "H-CLEAR" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
-        if (l === "exh" && ch.lamp !== "EXH" && ch.lamp !== "FC") return false;
-        if (l === "fc" && ch.lamp !== "FC") return false;
-      }
-      return true;
-    }), currentDbm11Sort);
-
-    const st = dyn.tierStats[t.tier] || t;
-
-    if (filteredCharts.length === 0) {
-      continue;
-    }
-
-    const chBadgeClass = t.tier === "未划分" ? "unassigned" : "kaiden";
-    const isCollapsed = dbm11TierCollapsed[t.tier] ?? (t.tier === "未划分");
-    const collapsedClass = isCollapsed ? " collapsed" : "";
-
-    let displayCharts = filteredCharts;
-    let hasMoreUnassigned = false;
-    if (t.tier === "未划分" && filteredCharts.length > unassignedDbm11Limit) {
-      displayCharts = filteredCharts.slice(0, unassignedDbm11Limit);
-      hasMoreUnassigned = true;
-    }
-
-    const chartsHtml = displayCharts.map(ch => renderDbmChartCard(ch, t, "dbm11")).join("");
-
-    visibleTiersHtml.push(`
-      <div class="dbr-tier-section${collapsedClass}" id="dbm11-tier-sec-${t.tier}">
-        <div class="dbr-tier-header" onclick="toggleDbm11Tier('${t.tier}')">
-          <div class="tier-badge ${chBadgeClass}">☆11 DBM ${t.tier}</div>
-          <div class="tier-meta">
-            <span class="tier-chapter-tag">${t.table_name}</span>
-            <span class="tier-counts">
-              通关: <b>${st.green_cleared}</b> / ${st.total} (${st.green_clear_rate}%)
-              ${filteredCharts.length !== st.total ? `<span style="color: var(--accent-gold); font-size: 0.75rem; margin-left: 0.4rem;">(匹配 ${filteredCharts.length})</span>` : ""}
-            </span>
-          </div>
-
-          <div class="tier-progress-bar">
-            <div class="tier-progress-fill" style="width: ${st.green_clear_rate}%; background: linear-gradient(90deg, #ff9100, #ffd700);"></div>
-          </div>
-
-          <button type="button" class="tier-bingo-btn dbm" onclick="event.stopPropagation(); openBingoModal('DBM11', '${escapeHtml(t.tier)}')" title="从 ☆11 DBM ${escapeHtml(t.tier)} 随机抽歌创建 Bingo">
-            🎲 Bingo
-          </button>
-
-          <div class="tier-collapse-arrow">▼</div>
-        </div>
-
-        <div class="dbr-charts-grid">
-          ${chartsHtml}
-          ${hasMoreUnassigned ? `
-            <div style="grid-column: 1 / -1; text-align: center; padding: 1rem;">
-              <button class="btn-secondary" onclick="loadMoreUnassignedDbm11()">
-                ⬇️ 加载更多「未划分」☆11 曲目 (当前已显示 ${displayCharts.length} / ${filteredCharts.length} 首)
-              </button>
-            </div>
-          ` : ""}
-        </div>
-      </div>
-    `);
-  }
-
-  if (visibleTiersHtml.length === 0) {
-    container.innerHTML = `
-      <div style="text-align: center; padding: 3rem; color: var(--text-muted); background: var(--bg-card); border-radius: 8px;">
-        🔍 没有找到符合当前筛选条件的 ☆11 DBM 曲目。
-      </div>
-    `;
-  } else {
-    container.innerHTML = visibleTiersHtml.join("");
-  }
+function dbmForChart(chart) {
+  return dbmTables.find(table => table.level === chart.level)
+    || dbmTables.find(table => chart.chapter?.includes(String(table.level)))
+    || dbmTables[0];
 }
 
 // ------------------- DBM SHARED HELPERS -------------------
@@ -5053,7 +4361,7 @@ function renderDbmChartCard(ch, tier, prefix) {
 }
 
 function openDbmModalByKey(songKey, difficulty, level) {
-  const data = (level === 11) ? currentDbm11Data : ((level === 10) ? currentDbm10Data : currentDbm9Data);
+  const data = dbmTables.find(table => table.level === level)?.data;
   if (!data || !data.tiers) return;
   for (const t of data.tiers) {
     for (const ch of t.charts) {
@@ -5803,17 +5111,13 @@ let currentBingoPickedCharts = [];
 let currentBingoBackupCharts = [];
 
 function getBingoTableData(tableType) {
-  if (tableType === "DBM9") return currentDbm9Data;
-  if (tableType === "DBM10") return currentDbm10Data;
-  if (tableType === "DBM11") return currentDbm11Data;
-  return currentDbrData;
+  const table = dbmTables.find(item => item.type === tableType);
+  return table ? table.data : currentDbrData;
 }
 
 function getBingoTableLabel(tableType, tierName) {
-  if (tableType === "DBM9") return `☆9 DBM · ${tierName}`;
-  if (tableType === "DBM10") return `☆10 DBM · ${tierName}`;
-  if (tableType === "DBM11") return `☆11 DBM · ${tierName}`;
-  return `DBR 难度表 · ${tierName}`;
+  const table = dbmTables.find(item => item.type === tableType);
+  return table ? `☆${table.level} DBM · ${tierName}` : `DBR 难度表 · ${tierName}`;
 }
 
 function matchBingoChartLamp(ch, lampFilter) {

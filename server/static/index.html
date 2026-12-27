@@ -380,7 +380,7 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
           </div>
           <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
             <button class="btn-secondary btn-changelog" onclick="openChangeLogModal('DBM', 9)" title="查看 ☆9 DBM 难度表历史定级变更与投票讨论">📜 定级变更日志</button>
-            <button class="btn-primary" onclick="loadDbm9Table()">🔄 刷新 ☆9 DBM</button>
+            <button class="btn-primary" data-dbm="load">🔄 刷新 ☆9 DBM</button>
           </div>
         </div>
 
@@ -405,13 +405,13 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
       <!-- Filter & Search Toolbar -->
       <div class="dbr-toolbar">
         <div class="dbr-search-wrap">
-          <input type="text" id="dbm9-search-input" class="search-input" placeholder="🔍 快速搜索 ☆9 歌名 (中/日/英)..." oninput="onDbm9SearchInput()">
-          <button class="btn-clear-search" id="dbm9-clear-search" onclick="clearDbm9Search()" style="display:none;">✕</button>
+          <input type="text" id="dbm9-search-input" class="search-input" placeholder="🔍 快速搜索 ☆9 歌名 (中/日/英)..." data-dbm="search">
+          <button class="btn-clear-search" id="dbm9-clear-search" data-dbm="clear" style="display:none;">✕</button>
         </div>
 
         <div class="dbr-filter-group">
           <label>收录范围:</label>
-          <select id="dbm9-avail-select" onchange="onDbm9FilterChange()">
+          <select id="dbm9-avail-select" data-dbm="filter">
             <option value="AC_PLAYABLE" selected>🕹️ 街机现行可玩 (默认)</option>
             <option value="INF_PLAYABLE">💻 INFINITAS 可玩 (共有+独占)</option>
             <option value="ALL">🌐 全曲库 (含现行/INF/DEL)</option>
@@ -422,14 +422,14 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
 
         <div class="dbr-filter-group">
           <label>版本:</label>
-          <select id="dbm9-version-select" onchange="onDbm9FilterChange()">
+          <select id="dbm9-version-select" data-dbm="filter">
             <option value="">全部版本</option>
           </select>
         </div>
 
         <div class="dbr-filter-group">
           <label>点灯筛选:</label>
-          <select id="dbm9-lamp-select" onchange="onDbm9FilterChange()">
+          <select id="dbm9-lamp-select" data-dbm="filter">
             <option value="">全部点灯</option>
             <option value="green_cleared">🟢 已绿灯通关 (Easy+)</option>
             <option value="cleared">✅ 全部通关 (Assist+)</option>
@@ -447,7 +447,7 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
 
         <div class="dbr-filter-group">
           <label>Tier内排序:</label>
-          <select id="dbm9-sort-select" onchange="onDbm9FilterChange()">
+          <select id="dbm9-sort-select" data-dbm="filter">
             <option value="level_title" selected>等级 ↓ → 曲名 A-Z (默认)</option>
             <option value="ver_desc">版本 (新→旧) → 等级 → 曲名</option>
             <option value="ver_asc">版本 (旧→新) → 等级 → 曲名</option>
@@ -457,8 +457,8 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
         </div>
 
         <div style="margin-left: auto; display: flex; gap: 0.5rem;">
-          <button class="btn-secondary btn-sm" onclick="toggleAllDbm9Tiers(true)">全部展开</button>
-          <button class="btn-secondary btn-sm" onclick="toggleAllDbm9Tiers(false)">全部折叠</button>
+          <button class="btn-secondary btn-sm" data-dbm="expand">全部展开</button>
+          <button class="btn-secondary btn-sm" data-dbm="collapse">全部折叠</button>
         </div>
       </div>
 
@@ -485,7 +485,7 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
           </div>
           <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
             <button class="btn-secondary btn-changelog" onclick="openChangeLogModal('DBM', 10)" title="查看 ☆10 DBM 难度表历史定级变更与投票讨论">📜 定级变更日志</button>
-            <button class="btn-primary" onclick="loadDbm10Table()">🔄 刷新 ☆10 DBM</button>
+            <button class="btn-primary" data-dbm="load">🔄 刷新 ☆10 DBM</button>
           </div>
         </div>
 
@@ -510,13 +510,13 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
       <!-- Filter & Search Toolbar -->
       <div class="dbr-toolbar">
         <div class="dbr-search-wrap">
-          <input type="text" id="dbm10-search-input" class="search-input" placeholder="🔍 快速搜索 ☆10 歌名 (中/日/英)..." oninput="onDbm10SearchInput()">
-          <button class="btn-clear-search" id="dbm10-clear-search" onclick="clearDbm10Search()" style="display:none;">✕</button>
+          <input type="text" id="dbm10-search-input" class="search-input" placeholder="🔍 快速搜索 ☆10 歌名 (中/日/英)..." data-dbm="search">
+          <button class="btn-clear-search" id="dbm10-clear-search" data-dbm="clear" style="display:none;">✕</button>
         </div>
 
         <div class="dbr-filter-group">
           <label>收录范围:</label>
-          <select id="dbm10-avail-select" onchange="onDbm10FilterChange()">
+          <select id="dbm10-avail-select" data-dbm="filter">
             <option value="AC_PLAYABLE" selected>🕹️ 街机现行可玩 (默认)</option>
             <option value="INF_PLAYABLE">💻 INFINITAS 可玩 (共有+独占)</option>
             <option value="ALL">🌐 全曲库 (含现行/INF/DEL)</option>
@@ -527,14 +527,14 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
 
         <div class="dbr-filter-group">
           <label>版本:</label>
-          <select id="dbm10-version-select" onchange="onDbm10FilterChange()">
+          <select id="dbm10-version-select" data-dbm="filter">
             <option value="">全部版本</option>
           </select>
         </div>
 
         <div class="dbr-filter-group">
           <label>点灯筛选:</label>
-          <select id="dbm10-lamp-select" onchange="onDbm10FilterChange()">
+          <select id="dbm10-lamp-select" data-dbm="filter">
             <option value="">全部点灯</option>
             <option value="green_cleared">🟢 已绿灯通关 (Easy+)</option>
             <option value="cleared">✅ 全部通关 (Assist+)</option>
@@ -552,7 +552,7 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
 
         <div class="dbr-filter-group">
           <label>Tier内排序:</label>
-          <select id="dbm10-sort-select" onchange="onDbm10FilterChange()">
+          <select id="dbm10-sort-select" data-dbm="filter">
             <option value="level_title" selected>等级 ↓ → 曲名 A-Z (默认)</option>
             <option value="ver_desc">版本 (新→旧) → 等级 → 曲名</option>
             <option value="ver_asc">版本 (旧→新) → 等级 → 曲名</option>
@@ -562,8 +562,8 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
         </div>
 
         <div style="margin-left: auto; display: flex; gap: 0.5rem;">
-          <button class="btn-secondary btn-sm" onclick="toggleAllDbm10Tiers(true)">全部展开</button>
-          <button class="btn-secondary btn-sm" onclick="toggleAllDbm10Tiers(false)">全部折叠</button>
+          <button class="btn-secondary btn-sm" data-dbm="expand">全部展开</button>
+          <button class="btn-secondary btn-sm" data-dbm="collapse">全部折叠</button>
         </div>
       </div>
 
@@ -590,7 +590,7 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
           </div>
           <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
             <button class="btn-secondary btn-changelog" onclick="openChangeLogModal('DBM', 11)" title="查看 ☆11 DBM 难度表历史定级变更与投票讨论">📜 定级变更日志</button>
-            <button class="btn-primary" onclick="loadDbm11Table()">🔄 刷新 ☆11 DBM</button>
+            <button class="btn-primary" data-dbm="load">🔄 刷新 ☆11 DBM</button>
           </div>
         </div>
 
@@ -615,13 +615,13 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
       <!-- Filter & Search Toolbar -->
       <div class="dbr-toolbar">
         <div class="dbr-search-wrap">
-          <input type="text" id="dbm11-search-input" class="search-input" placeholder="🔍 快速搜索 ☆11 歌名 (中/日/英)..." oninput="onDbm11SearchInput()">
-          <button class="btn-clear-search" id="dbm11-clear-search" onclick="clearDbm11Search()" style="display:none;">✕</button>
+          <input type="text" id="dbm11-search-input" class="search-input" placeholder="🔍 快速搜索 ☆11 歌名 (中/日/英)..." data-dbm="search">
+          <button class="btn-clear-search" id="dbm11-clear-search" data-dbm="clear" style="display:none;">✕</button>
         </div>
 
         <div class="dbr-filter-group">
           <label>收录范围:</label>
-          <select id="dbm11-avail-select" onchange="onDbm11FilterChange()">
+          <select id="dbm11-avail-select" data-dbm="filter">
             <option value="AC_PLAYABLE" selected>🕹️ 街机现行可玩 (默认)</option>
             <option value="INF_PLAYABLE">💻 INFINITAS 可玩 (共有+独占)</option>
             <option value="ALL">🌐 全曲库 (含现行/INF/DEL)</option>
@@ -632,14 +632,14 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
 
         <div class="dbr-filter-group">
           <label>版本:</label>
-          <select id="dbm11-version-select" onchange="onDbm11FilterChange()">
+          <select id="dbm11-version-select" data-dbm="filter">
             <option value="">全部版本</option>
           </select>
         </div>
 
         <div class="dbr-filter-group">
           <label>点灯筛选:</label>
-          <select id="dbm11-lamp-select" onchange="onDbm11FilterChange()">
+          <select id="dbm11-lamp-select" data-dbm="filter">
             <option value="">全部点灯</option>
             <option value="green_cleared">🟢 已绿灯通关 (Easy+)</option>
             <option value="cleared">✅ 全部通关 (Assist+)</option>
@@ -657,7 +657,7 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
 
         <div class="dbr-filter-group">
           <label>Tier内排序:</label>
-          <select id="dbm11-sort-select" onchange="onDbm11FilterChange()">
+          <select id="dbm11-sort-select" data-dbm="filter">
             <option value="level_title" selected>等级 ↓ → 曲名 A-Z (默认)</option>
             <option value="ver_desc">版本 (新→旧) → 等级 → 曲名</option>
             <option value="ver_asc">版本 (旧→新) → 等级 → 曲名</option>
@@ -667,8 +667,8 @@ html.ocr-crop-debug-enabled #preview-wrapper:has(.ocr-crop-debug-panel) > #previ
         </div>
 
         <div style="margin-left: auto; display: flex; gap: 0.5rem;">
-          <button class="btn-secondary btn-sm" onclick="toggleAllDbm11Tiers(true)">全部展开</button>
-          <button class="btn-secondary btn-sm" onclick="toggleAllDbm11Tiers(false)">全部折叠</button>
+          <button class="btn-secondary btn-sm" data-dbm="expand">全部展开</button>
+          <button class="btn-secondary btn-sm" data-dbm="collapse">全部折叠</button>
         </div>
       </div>
 
@@ -1527,6 +1527,7 @@ python3 iidx_dog_obs_pusher_*.py</code></pre>
   <script src="/result-chart.js?v=8637e375cdbc"></script>
   <script src="/local-recognition.js?v=798a97d1832f"></script>
   <script src="/i18n.js?v=20261215_obs2win"></script>
-  <script src="/app.js?v=528bc5a6f87b"></script>
+  <script src="/tables/dbm.js?v=1cfd8aab7c30"></script>
+  <script src="/app.js?v=09b5ea4189b4"></script>
 </body>
 </html>
