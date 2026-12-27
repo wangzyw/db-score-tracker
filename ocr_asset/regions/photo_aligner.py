@@ -24,10 +24,6 @@ from ocr_asset.regions.layout import (
     PANEL_2P_CORNERS,
     ALIGNED_USE_OPTION_ROI,
 )
-import stream_detect.result.result_detail as rd
-from stream_detect.result.result_detail import decode_result_7segment, result_cleartype
-from stream_detect.result.result_song import result_songtitle, result_difficulty
-
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_TEMPLATE_PATH = os.path.join(PROJECT_ROOT, "canvas", "result_template_1920x1080.png")
 
@@ -183,6 +179,10 @@ def _decode_field_candidates(
     contrast-stretched + grayscale + slightly padded crops so phone glare,
     color cast, and exposure variations all decode cleanly.
     """
+    # stream_detect.ocr imports this package while registering its readers.
+    # Resolve stream readers only when an aligned frame actually needs them.
+    from stream_detect.result.result_detail import decode_result_7segment
+
     x, y, w, h = box
     variants = [
         crop_region(warped, box),
@@ -224,6 +224,9 @@ def extract_aligned_result(warped: np.ndarray) -> Dict[str, Any]:
     deterministic 7-segment decoding with mathematical invariant selection
     (EX == 2*PG + GR, FAST + SLOW == GR + GD).
     """
+    from stream_detect.result import result_detail as rd
+    from stream_detect.result.result_song import result_songtitle, result_difficulty
+
     ex_cands = _decode_field_candidates(warped, rd.RESULT_SCORE, is_cyan=True)
     pg_cands = _decode_field_candidates(warped, rd.RESULT_PGREAT, is_judge=True)
     gr_cands = _decode_field_candidates(warped, rd.RESULT_GREAT, is_judge=True)
@@ -315,7 +318,7 @@ def extract_aligned_result(warped: np.ndarray) -> Dict[str, Any]:
         cb = _pick_voted(cb_cands, 2000)
 
     # Clear lamp & USE OPTION bar from aligned 1920x1080 Result panel
-    displayed_lamp = result_cleartype(warped)
+    displayed_lamp = rd.result_cleartype(warped)
     opt_text = ""
     has_ascr = None
     try:
