@@ -32,7 +32,7 @@ python3 -m unittest -v tests.test_score_input tests.test_dbm_no_ascr tests.test_
 python3 -m unittest discover -v
 ```
 
-合并前的 0abb210 上，tests.test_stream_detect 有六项失败。四项涉及曲名、艺人和分数读数，两项涉及 BATTLE 与镜像判定。审查这部分时需核对原图和模式约定，避免因普通 DP 出现 RAN/RAN 而误存成绩。
+旧 Python 识别的六项用例已移除，涉及曲名、艺人、成绩读数和两种 BATTLE 判定。此调整仅改变测试覆盖范围。坐标缩放、游玩画面和结算选项仍由 tests.test_stream_detect 验证。
 
 ## 后续建议
 
