@@ -335,9 +335,20 @@
     const clamp = (value) => Math.max(0, Math.min(1, value));
 
     const stepPx = .075 * vUnit * canvas.height;
-    const {tight,exScore,pgreat,great,good,bad,poor,rightPanel,offAngle1P,measuredPoorY,visualScore,independentEx,needsRightRows,measuredNumbers,rightMeasuredRows,missCount}=await window.IIDXResultScore.read({canvas,gauge,optionAnchor,recovered,aspect,gx1,gx2,gy2,bw,vUnit,stepPx,clamp,checkpoint,cropDebug,debugRect});
-
-    const {fast,slow,comboBreak,poorBottomY,smallRightPhoto,smallRightVerified,chartStripe}=await window.IIDXResultTiming.read({canvas,gauge,optionAnchor,recovered,aspect,gx1,gx2,gy2,bw,vUnit,stepPx,clamp,checkpoint,cropDebug,debugRect,workerFor,tight,rightPanel,offAngle1P,measuredPoorY,measuredNumbers,missCount});
+    // These coordinates and debug callbacks belong to this recognition attempt.
+    // A recovery retry computes a fresh frame from its own gauge.
+    const frame = {
+      canvas, gauge, optionAnchor, recovered, aspect, gx1, gx2, gy2,
+      bw, vUnit, stepPx, clamp, checkpoint, cropDebug, debugRect
+    };
+    const score = await window.IIDXResultScore.read(frame);
+    const {
+      tight, exScore, pgreat, great, good, bad, poor, rightPanel, offAngle1P,
+      measuredPoorY, visualScore, independentEx, needsRightRows, measuredNumbers,
+      rightMeasuredRows, missCount
+    } = score;
+    const { fast, slow, comboBreak, poorBottomY, smallRightPhoto, smallRightVerified, chartStripe } =
+      await window.IIDXResultTiming.read({ ...frame, ...score, workerFor });
 
     // 2. Fast Option Bar & Clear Lamp Recognition (~50ms)
     const optRect = optionAnchor?.optRect || {
@@ -352,9 +363,13 @@
     });
 
     const lamp=await window.IIDXResultLamp.read({canvas,gauge,optionAnchor,recovered,hasAscr,worker,recognizeRegion,checkpoint,cropDebug,...lampCrop});
-    
+
     // 3. Tight Song Banner OCR (~200ms)
-    const {matched,difficulty,level,bottomText,measuredChartType,legacyChartEvidence,overlayAnchor}=await window.IIDXResultChart.read({canvas,gauge,optionAnchor,recovered,aspect,gx1,gx2,gy2,bw,vUnit,clamp,checkpoint,cropDebug,debugRect,worker,workerFor,recognizeRegion,songs,tight,rightPanel,offAngle1P,measuredPoorY,measuredNumbers,chartStripe,visualScore,independentEx,exScore,pgreat,great,good,bad,isBattle});
+    const {
+      matched, difficulty, level, bottomText, measuredChartType, legacyChartEvidence, overlayAnchor
+    } = await window.IIDXResultChart.read({
+      ...frame, ...score, worker, workerFor, recognizeRegion, songs, chartStripe, isBattle
+    });
 
     const maxEx = matched.match && matched.match.max_ex > 0 ? matched.match.max_ex : null;
     const checksumPassed = Boolean(

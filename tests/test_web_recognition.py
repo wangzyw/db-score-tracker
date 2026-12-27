@@ -517,6 +517,24 @@ class TestWebLocalRecognition(unittest.TestCase):
                     }""",[filename,width])
                     self.assertEqual({k:result.get(k) for k in case["expected"]},case["expected"])
 
+    def test_obs_dock_and_upload_share_ocr_scripts(self):
+        dock = self.browser.new_page()
+        self.addCleanup(dock.close)
+        dock.route("**/api/**", lambda route: route.fulfill(json={"logged_in": False}))
+        dock.goto(f"http://127.0.0.1:{self.server.port}/obs-dock.html", wait_until="domcontentloaded")
+
+        def shared_scripts(page):
+            return page.evaluate(r"""() => Array.from(document.scripts, s => s.src)
+                .filter(src => /\/(lamp-rules|result-[a-z]+|battle-option|local-recognition)\.js/.test(src))""")
+
+        self.assertEqual(shared_scripts(dock), shared_scripts(self.page))
+        for page in (dock, self.page):
+            self.assertEqual(page.evaluate("""() => IIDXLampRules.resolveTrueLamp({
+                isFailed: false, displayedLamp: "A-CLEAR", resultPanel: "ASSIST", assistGaugePct: 79
+            })"""), "E-CLEAR")
+            self.assertTrue(page.evaluate("""() => typeof recognizeIIDXLocally === "function"
+                && typeof analyzeGaugeAndMaskCanvas === "function" """))
+
     def test_photo_orientation_is_measured_before_gauge(self):
         names = ("YT42-Turn-A-2P-Right-Clip.jpeg", "YT42-Fallen-Leaves-2P-Right-Clip.jpeg")
         for name in names:
