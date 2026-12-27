@@ -143,6 +143,16 @@ class TestWebLocalRecognition(unittest.TestCase):
                     if case.get("requires_left_clipped_option_anchor"):
                         with self.subTest(check="left-clipped orange option anchor"):
                             self._assert_left_clipped_option_anchor(rec, debug, filename)
+                    if case.get("requires_independent_right_option_anchor"):
+                        with self.subTest(check="independent right USE OPTION"):
+                            self.assertTrue((rec.get("client_gauge") or {}).get("independentOptionAnchor"), filename)
+                            self.assertIsNotNone(debug, filename)
+                            self.assertTrue((debug.get("independentRightTrace") or {}).get("verified"), filename)
+                            regions = {r["name"]: r for r in debug["regions"]}
+                            label = regions["独立橙色 USE OPTION 标签"]
+                            self.assertGreater(label["x"], debug["width"] * 0.48, filename)
+                            self.assertGreaterEqual(min(x for x, _ in regions["USE OPTION · 标签右侧文字"]["points"]),
+                                                    label["x"] + label["w"] - 2, filename)
                     if "gauge_percent_range" in case:
                         with self.subTest(check="independent gauge branch and percentage"):
                             self.assertIsNotNone(debug, filename)
@@ -506,6 +516,29 @@ class TestWebLocalRecognition(unittest.TestCase):
                       return recognizeIIDXLocally(await compressImageForUpload(new File([jpeg],name,{type:"image/jpeg"}),1440,.85));
                     }""",[filename,width])
                     self.assertEqual({k:result.get(k) for k in case["expected"]},case["expected"])
+
+    def test_photo_orientation_is_measured_before_gauge(self):
+        names = ("YT42-Turn-A-2P-Right-Clip.jpeg", "YT42-Fallen-Leaves-2P-Right-Clip.jpeg")
+        for name in names:
+            with self.subTest(name=name):
+                result = self.page.evaluate("""async(name)=>{
+                  const original = window.analyzeGaugeAndMaskCanvas, calls = [];
+                  window.analyzeGaugeAndMaskCanvas = (canvas,side) => {
+                    calls.push(side || null); return original(canvas,side);
+                  };
+                  try {
+                    const blob = await (await fetch('/private-ocr-fixtures/'+encodeURIComponent(name))).blob();
+                    const image = await compressImageForUpload(new File([blob],name,{type:'image/jpeg'}),1440,.85);
+                    const steps=[];let debug;
+                    const rec=await recognizeIIDXLocally(image,(_,label)=>{if(label)steps.push(label)},d=>debug=d);
+                    return {rec,steps,calls,probe:debug.orientationProbe};
+                  } finally { window.analyzeGaugeAndMaskCanvas=original; }
+                }""", name)
+                self.assertTrue(result["rec"]["success"])
+                self.assertEqual(result["probe"]["side"], "2P")
+                self.assertEqual(result["calls"][0], "2P")
+                self.assertLess(result["steps"].index("匹配橙色 USE OPTION 标记"),
+                                result["steps"].index("测量血条边框"))
 
     def test_gaia_webkit_timing_uses_shared_digit_matcher(self):
         # At WebKit 1080px the original measured FAST row's native masks
