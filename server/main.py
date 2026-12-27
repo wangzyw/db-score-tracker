@@ -36,6 +36,7 @@ from core_engine.live_tracker import LiveStreamTracker
 from core_engine.obs_bridge import OBSAutoBridge
 from core_engine.dbm_no_ascr import ensure_schema as ensure_no_ascr_schema, normalize_ingest_ascr, public_guide_lamps
 from core_engine.score_projection import ensure_normal_score_view, MANUAL_OVERRIDE
+from server.routes.obs import create_obs_router
 from server.auth import (
     SESSION_COOKIE_NAME,
     clear_session_cookie,
@@ -2258,16 +2259,7 @@ async def feed_live_frame(file: UploadFile = File(...)):
         st = live_tracker.get_status()
     return {"success": True, "state": st}
 
-@app.get("/api/obs/status")
-def get_obs_status():
-    """Returns OBS WebSocket connection status and available sources."""
-    return obs_bridge.get_status()
-
-@app.post("/api/obs/source")
-def set_obs_source(source: str = Query(..., description="Target source name")):
-    """Switches the OBS source to be captured and analyzed."""
-    obs_bridge.set_target_source(source)
-    return {"success": True, "target_source": source}
+app.include_router(create_obs_router(obs_bridge))
 
 @app.post("/api/live/simulate")
 def simulate_live_step(step: str = Query("splash", description="splash | playing | result | idle")):
@@ -2289,17 +2281,6 @@ def simulate_live_step(step: str = Query("splash", description="splash | playing
         live_tracker.current_song = None
         st = live_tracker.get_status()
     return {"success": True, "state": st}
-
-@app.get("/api/obs/status")
-def get_obs_status():
-    """Returns OBS WebSocket connection status and available sources."""
-    return obs_bridge.get_status()
-
-@app.post("/api/obs/source")
-def set_obs_source(source: str = Query(..., description="Target source name")):
-    """Switches the OBS source to be captured and analyzed."""
-    obs_bridge.set_target_source(source)
-    return {"success": True, "target_source": source}
 
 OCR_FEEDBACK_DIR = os.path.join(os.path.dirname(DB_PATH), "ocr_feedback")
 _OCR_FEEDBACK_RATE: dict = {}
