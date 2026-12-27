@@ -1111,6 +1111,7 @@ class LiveStreamTracker:
         if not self.persist_local:
             return
         try:
+            from core_engine.score_input import scanned_score_fields
             from core_engine.score_upsert import upsert_best_score
 
             b_type = record.get("battle_type") or self.active_battle_mode or "DBM"
@@ -1126,30 +1127,17 @@ class LiveStreamTracker:
             self.last_saved_score_id = upsert_best_score(cur, {
                 "user_id": user_id,
                 "song_key": record.get("song_key"),
-                "style": "DP",
-                "difficulty": record.get("difficulty", "ANOTHER"),
+                **scanned_score_fields(record),
                 "battle_type": b_type,
                 "mirror_type": m_type,
                 "mirror_desc": m_desc,
-                "has_ascr": None, # legacy Python analyzer has no verified A-SCR state
                 "displayed_lamp": record.get("displayed_lamp", "FAILED"),
                 "true_lamp": record.get("true_lamp", "FAILED"),
                 "clear_lamp": record.get("true_lamp", "FAILED"),
                 "dj_level": record.get("dj_level", "B"),
-                "score": record.get("ex_score", 0),
                 "score_rate": record.get("score_rate", 0.0),
-                "miss_count": record.get("miss_count"),
-                "pgreat": record.get("pgreat"),
-                "great": record.get("great"),
-                "good": record.get("good"),
-                "bad": record.get("bad"),
-                "poor": record.get("poor"),
-                "fast": record.get("fast"),
-                "slow": record.get("slow"),
-                "combo_break": record.get("combo_break"),
                 "played_at": record.get("played_at", time.strftime("%Y-%m-%d %H:%M:%S")),
                 "image_path": "stream://live",
-                "source": "streaming",
             })
             conn.commit()
             conn.close()

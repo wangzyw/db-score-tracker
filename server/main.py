@@ -32,6 +32,7 @@ from pydantic import BaseModel
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(PROJECT_ROOT)
 
+from core_engine.score_input import judgment_fields
 from core_engine.live_tracker import LiveStreamTracker
 from core_engine.obs_bridge import OBSAutoBridge
 from core_engine.dbm_no_ascr import ensure_schema as ensure_no_ascr_schema, normalize_ingest_ascr, public_guide_lamps
@@ -768,15 +769,7 @@ def save_score(req: SaveScoreRequest, request: Request, raw_event=Depends(_score
         "dj_level": req.dj_level,
         "score": req.score,
         "score_rate": req.score_rate,
-        "miss_count": req.miss_count,
-        "pgreat": req.pgreat,
-        "great": req.great,
-        "good": req.good,
-        "bad": req.bad,
-        "poor": req.poor,
-        "fast": req.fast,
-        "slow": req.slow,
-        "combo_break": req.combo_break,
+        **judgment_fields(dict(req)),
         "play_options": req.play_options,
         "image_path": req.image_path,
         "source": req_source,

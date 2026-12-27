@@ -17,6 +17,7 @@ Rules per (user_id, song_key, style, difficulty, battle_type, has_ascr):
 
 import sqlite3
 from typing import Any, Dict, Optional
+from core_engine.score_input import scanned_score_fields
 from core_engine.score_projection import MANUAL_OVERRIDE
 
 
@@ -328,31 +329,18 @@ def save_scores_batch(db_path: str, results: list, user_id: Any = 1) -> int:
         upsert_best_score(cur, {
             "user_id": user_id,
             "song_key": r.get("song_key") or r.get("title"),
-            "style": "DP",
-            "difficulty": r.get("difficulty", "ANOTHER"),
+            **scanned_score_fields(r),
             "battle_type": r.get("battle_type", "DBR"),
             "mirror_type": r.get("mirror_type", "RAN/RAN"),
             "mirror_desc": r.get("mirror_desc", "随机 (DBR: 1P/2P RAN)"),
-            "has_ascr": None, # legacy VOD scan has no reliable negative A-SCR proof
             "displayed_lamp": r.get("displayed_lamp", true_lamp),
             "true_lamp": true_lamp,
             "clear_lamp": true_lamp,
             "lamp_reason": r.get("lamp_reason", "VOD 切片自动识别"),
             "dj_level": r.get("dj_level"),
-            "score": r.get("ex_score", 0),
             "score_rate": r.get("score_rate"),
-            "miss_count": r.get("miss_count"),
-            "pgreat": r.get("pgreat"),
-            "great": r.get("great"),
-            "good": r.get("good"),
-            "bad": r.get("bad"),
-            "poor": r.get("poor"),
-            "fast": r.get("fast"),
-            "slow": r.get("slow"),
-            "combo_break": r.get("combo_break"),
             "play_options": ", ".join(r.get("options", [])),
             "image_path": r.get("image_path") or "stream://live",
-            "source": "streaming",
         })
         saved += 1
     conn.commit()
