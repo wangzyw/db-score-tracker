@@ -22,6 +22,7 @@ import os
 import socketserver
 import threading
 import unittest
+import zipfile
 
 from playwright.sync_api import sync_playwright
 
@@ -256,6 +257,50 @@ class TestWebLocalRecognition(unittest.TestCase):
         self.assertIsNone(result["lamp"]["trueLamp"])
         self.assertIsNone(result["failed"])
         self.assertFalse(result["lamp"]["safeToSubmit"])
+
+    def test_tier_badge_reuses_measured_artist_row(self):
+        # User-supplied export (already bearing an old, misplaced badge).
+        # The underlying artist row remains visible for geometric validation.
+        name="IMG_2171.jpeg"
+        path=PRIVATE_FIXTURES / name
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),
+                         "ac27ab5ecfc907307bace7e6e514959f97c665475a9038e3e8d2ae2cf790cd3c")
+        rec,debug=self._private_rec_with_debug(name)
+        self.assertTrue(rec["success"])
+        self.assertEqual(rec["title"],"The Best of Both Worlds")
+        self.assertEqual(rec["ex_score"],2862)
+        self.assertEqual(rec["displayed_lamp"],"A-CLEAR")
+        a=rec["overlay_anchor"]
+        self.assertEqual(a["source"],"DP artist row")
+        self.assertEqual(debug["overlayArtist"],a)
+        # Visually measured artist begins around x=412, y=980 on 1536x1152.
+        self.assertTrue(400 <= a["artist_x0"]*1536 <= 425)
+        self.assertTrue(973 <= a["artist_y0"]*1152 <= 987)
+        self.assertTrue(991 <= a["artist_y1"]*1152 <= 1008)
+        self.page.route("**/api/chart-tier?*",lambda route:route.fulfill(
+            status=200,content_type="application/json",body='{"dbr_tier":"RR1"}'))
+        try:
+            placement=self.page.evaluate("""async ({name,rec})=>{
+              const response=await fetch('/private-ocr-fixtures/'+name);
+              const file=new File([await response.blob()],name,{type:'image/jpeg'});
+              const fn=IIDXResultGeometry.placeArtistBadge;
+              let result;
+              IIDXResultGeometry.placeArtistBadge=(...args)=>{
+                const p=fn(...args);result={p,args};return p;
+              };
+              try{
+                await renderTierOverlayForPhoto(file,rec);
+                return {...result,shown:document.querySelector('#scanner-overlay-card').style.display==='block'};
+              }finally{IIDXResultGeometry.placeArtistBadge=fn}
+            }""",{"name":name,"rec":rec})
+        finally:
+            self.page.unroute("**/api/chart-tier?*")
+        self.assertTrue(placement["shown"])
+        position=placement["p"]
+        _,w,h,bw,bh,font=placement["args"]
+        self.assertLessEqual(position["bx"]+bw,a["artist_x0"]*w-max(8,round(font*.55)))
+        self.assertAlmostEqual(position["by"]+bh/2,(a["artist_y0"]+a["artist_y1"])*h/2,delta=1)
+        self.assertIsNone(self.page.evaluate("()=>IIDXResultGeometry.placeArtistBadge(null,1536,1152,93,22,16)"))
 
     def test_right_panel_photo_uses_sloped_option_anchor(self):
         name = "Next-stAge-2P.jpeg"
@@ -688,6 +733,90 @@ class TestWebLocalRecognition(unittest.TestCase):
                 except Exception:
                     pass
             self.page.unroute("**/api/scores",mock_scores)
+            self.page.reload(wait_until="domcontentloaded")
+
+    def test_batch_tier_export_downloads_only_classified_matching_mode(self):
+        self.page.reload(wait_until="domcontentloaded")
+        posts=[]
+        def scores(route):
+            if route.request.method=="POST":
+                posts.append(route.request.post_data_json)
+                return route.fulfill(json={"success":True,"score_id":9})
+            return route.fulfill(json={})
+        def tiers(route):
+            from urllib.parse import urlparse,parse_qs
+            song=parse_qs(urlparse(route.request.url).query)["song_key"][0]
+            tier={
+                "classified1":{"dbr_tier":"RR1","dbm_label":None},
+                "classified2":{"dbr_tier":None,"dbm_label":"10DBM ①"},
+                "unclassified1":{"dbr_tier":None,"dbm_label":"10DBM ②"},
+                "unclassified2":{"dbr_tier":"RR2","dbm_label":None},
+                "unplaced":{"dbr_tier":"RR1","dbm_label":None},
+            }[song]
+            return route.fulfill(json=tier)
+        self.page.route("**/api/scores",scores)
+        self.page.route("**/api/chart-tier?*",tiers)
+        try:
+            self.page.evaluate("""async()=>{
+                switchTab("tab-scanner");
+                window.prepareIIDXPhotoRecognition=async()=>{};
+                window.compressImageForUpload=async file=>file;
+                const names=["classified1","classified2","unclassified1","unclassified2","unplaced"];
+                window.recognizeIIDXLocally=async f=>{
+                  const song=f.name.split(".")[0];
+                  const index=names.indexOf(song),mode=index===1||index===3?"DBM":"DBR";
+                  return {success:true,is_battle:true,song_key:song,title:"Same title",artist:"Artist",
+                    difficulty:"ANOTHER",battle_type:mode,ex_score:1300,
+                    overlay_anchor:song==="unplaced"?null:{artist_x0:.62,artist_x1:.8,artist_y0:.81,artist_y1:.85}};
+                };
+                const files=[];
+                for(const [index,name] of names.entries()){
+                  const c=document.createElement("canvas");c.width=640;c.height=480;
+                  const x=c.getContext("2d");x.fillStyle=`rgb(${20+index*20},70,100)`;x.fillRect(0,0,640,480);
+                  const b=await new Promise(resolve=>c.toBlob(resolve,"image/png"));
+                  files.push(new File([b],name+".png",{type:"image/png"}));
+                }
+                await handleBatchImageUpload(files);
+            }""")
+            self.assertEqual(len(posts),5)
+            button=self.page.locator("#btn-batch-tier-overlays")
+            self.assertTrue(button.is_visible())
+            self.page.evaluate("""()=>Object.defineProperty(navigator,"canShare",{configurable:true,value:()=>false})""")
+            with self.page.expect_download(timeout=30000) as info:
+                button.click()
+            path=info.value.path()
+            with zipfile.ZipFile(path) as archive:
+                self.assertIsNone(archive.testzip())
+                names=archive.namelist()
+                self.assertEqual(len(names),2)
+                self.assertTrue(names[0].startswith("01_"))
+                self.assertTrue(names[1].startswith("02_"))
+                self.assertIn("DBR",names[0])
+                self.assertIn("10DBM",names[1])
+                for name in names:
+                    self.assertTrue(archive.read(name).startswith(b"\xff\xd8"))
+            self.assertIn("已生成 2 张 · 未分类 2 张 · 无可靠角标位置 1 张 · 失败 0 张",
+                          self.page.locator("#batch-tier-export-status").inner_text())
+            self.assertEqual(len(posts),5)  # Export must not submit scores again.
+            self.page.evaluate("""()=>{
+                window.sharedExport=null;
+                Object.defineProperty(navigator,"canShare",{configurable:true,value:()=>true});
+                Object.defineProperty(navigator,"userActivation",{configurable:true,value:{isActive:true}});
+                Object.defineProperty(navigator,"share",{configurable:true,value:async({files})=>{
+                  window.sharedExport=files.map(f=>({name:f.name,type:f.type}));
+                }});
+            }""")
+            button.click()
+            self.page.wait_for_function("window.sharedExport!==null")
+            shared=self.page.evaluate("window.sharedExport")
+            self.assertEqual(len(shared),2)
+            self.assertTrue(all(f["type"]=="image/jpeg" for f in shared))
+            self.assertEqual(len(posts),5)
+            self.assertIsNone(self.page.evaluate("""()=>IIDXTierOverlay.badgeLabelFor(
+              {battle_type:"DBM"},{dbm_label:"10DBM 未划分",dbr_tier:"RR1"})"""))
+        finally:
+            self.page.unroute("**/api/scores",scores)
+            self.page.unroute("**/api/chart-tier?*",tiers)
             self.page.reload(wait_until="domcontentloaded")
 
     def test_photo_batch_dedup_separates_failed_saved_and_uncertain_across_batches(self):

@@ -368,7 +368,7 @@
     const {
       matched, difficulty, level, bottomText, measuredChartType, legacyChartEvidence, overlayAnchor
     } = await window.IIDXResultChart.read({
-      ...frame, ...score, worker, workerFor, recognizeRegion, songs, chartStripe, isBattle
+      ...frame, ...score, worker, workerFor, recognizeRegion, getBlockLines, songs, chartStripe, isBattle
     });
 
     const maxEx = matched.match && matched.match.max_ex > 0 ? matched.match.max_ex : null;

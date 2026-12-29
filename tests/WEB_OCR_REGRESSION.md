@@ -14,6 +14,12 @@ fixture bytes, not resized copies. Values are read from the original result
 pictures, never copied from recognizer output. Camera/display lamp is asserted separately
 from derived lamp. Only Harmony has an on-screen MISS count; the others show a dash.
 The added 1P cases are `Bitter-Chocolate-Striker-1P.jpg` and `Hype-The-Core-1P.jpg`; both pin full judgments, FAST/SLOW/CB, options, and the shown and derived lamps.
+
+The tier badge placement test also needs the private export `IMG_2171.jpeg`
+in `scratch/ocr-regression/`. Its digest is pinned in `test_web_recognition.py`.
+It verifies the artist row on The Best of Both Worlds. The batch export test
+uses synthetic images to check DBR/DBM filtering, ZIP downloads and sharing.
+
 Fixture OCR uses the same 1440 px / JPEG 0.85 browser compression as batch upload,
 a local static server and mock API; no score is written.
 

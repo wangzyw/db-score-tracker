@@ -333,7 +333,7 @@
     return c;
   }
 
-  async function readChartRows(cuts,worker,workerFor,first=null,quick=false){
+  async function readChartRows(cuts,worker,workerFor,first=null,quick=false,artistEvidence=null){
     const whitelist={difficulty:"ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789",notes:"0123456789 NOTESIOZSGAB"};
     const out=first||{title:[],artist:[],difficulty:[],notes:[]};
     const addR=async(w,crop,kind,mode,psm="7",names=whitelist[kind]||"")=>{
@@ -362,7 +362,25 @@
         const cx=c.getContext("2d");cx.fillStyle="#fff";cx.fillRect(0,0,c.width,c.height);cx.drawImage(m,16,16,w*3,h*3);
       }
       await w.setParameters({tessedit_pageseg_mode:psm,tessedit_char_whitelist:names});
-      try {return cleanText((await w.recognize(c)).data.text||"");}
+      try {
+        const collectArtist=kind==="artist"&&artistEvidence&&mode!=="compactInk";
+        const data=(await w.recognize(c,{},collectArtist?{blocks:true}:{})).data;
+        if(collectArtist){
+          const {width,height}=crop.canvas;
+          for(const line of artistEvidence.getBlockLines(data)){
+            const b=line.bbox;
+            if(!b)continue;
+            const projected=global.IIDXResultGeometry.projectChartLine({
+              text:cleanText(line.text),confidence:line.confidence,
+              x0:(b.x0-16)/width,x1:(b.x1-16)/width,
+              y0:(b.y0-16)/height,y1:(b.y1-16)/height,
+              source:"DP artist row"
+            },crop.points,artistEvidence.width,artistEvidence.height);
+            if(projected)artistEvidence.lines.push(projected);
+          }
+        }
+        return cleanText(data.text||"");
+      }
       finally {c.width=0;c.height=0;}
     };
     try{
@@ -538,12 +556,14 @@
   }
   // Extra topological evidence for a last digit when ordinary templates disagree.
   // Read the source glyph (no other counter or expected value participates).
-  async function read({canvas,gauge,optionAnchor,recovered,aspect,gx1,gx2,gy2,bw,vUnit,clamp,checkpoint,cropDebug,debugRect,worker,workerFor,recognizeRegion,songs,tight,rightPanel,offAngle1P,measuredPoorY,measuredNumbers,chartStripe,visualScore,independentEx,exScore,pgreat,great,good,bad,isBattle}){
+  async function read({canvas,gauge,optionAnchor,recovered,aspect,gx1,gx2,gy2,bw,vUnit,clamp,checkpoint,cropDebug,debugRect,worker,workerFor,recognizeRegion,getBlockLines,songs,tight,rightPanel,offAngle1P,measuredPoorY,measuredNumbers,chartStripe,visualScore,independentEx,exScore,pgreat,great,good,bad,isBattle}){
     await checkpoint("识别曲名／作者／谱面");
     const songRegion=window.IIDXResultGeometry.chartFallbackRegion({gauge,measuredPoorY,gy2,vUnit,gx1,gx2,bw,clamp});
 
     const full={x1:0,y1:0,x2:1,y2:1};
     const titleEvidenceLines=[];
+    const artistEvidence={lines:[],width:canvas.width,height:canvas.height,getBlockLines};
+    const broadArtistLines=[];
     const tightRead=async(worker)=>{
       const c=tight.title.out, pad=12, scale=3;
       const mono=document.createElement("canvas");
@@ -572,6 +592,11 @@
       if(tight.one)text.lines=text.lines.map(line=>({...line,titleOnly:true}));
       titleEvidenceLines.push(...text.lines);
       const artist=await recognizeRegion(worker,tight.artist.out,full,2);
+      for(const line of artist.lines){
+        const projected=global.IIDXResultGeometry.projectChartLine({...line,source:"rectified artist row"},
+          tight.artist.corners,canvas.width,canvas.height);
+        if(projected)artistEvidence.lines.push(projected);
+      }
       const meta=await recognizeRegion(worker,tight.metadata.out,full,2);
       return {text:[text.text,artist.text,meta.text].join("\n"),lines:text.lines.concat(artist.lines,meta.lines)};
 
@@ -580,6 +605,7 @@
     const enBanner = useTight ? await tightRead(worker) : await recognizeRegion(worker, canvas, songRegion, 2);
     let bottomText = enBanner.text;
     let songLines = enBanner.lines;
+    if(!useTight)broadArtistLines.push(...enBanner.lines);
     let difficulty = getDifficulty(bottomText);
     let level = getLevel(bottomText);
     let battleNotes = getNotes(bottomText);
@@ -591,6 +617,7 @@
       const jaBanner = useTight ? await tightRead(jpnWorker) : await recognizeRegion(jpnWorker, canvas, songRegion, 2);
       bottomText = `${bottomText} ${jaBanner.text}`;
       songLines = songLines.concat(jaBanner.lines);
+      if(!useTight)broadArtistLines.push(...jaBanner.lines);
       difficulty = difficulty || getDifficulty(bottomText);
       level = level || getLevel(bottomText);
       battleNotes = battleNotes || getNotes(bottomText);
@@ -607,6 +634,7 @@
       const ja=await recognizeRegion(jp,canvas,songRegion,2);
       bottomText=en.text+" "+ja.text;
       songLines=en.lines.concat(ja.lines);
+      broadArtistLines.push(...songLines);
       difficulty=getDifficulty(en.text)||getDifficulty(bottomText);
       level=getLevel(en.text)||getLevel(bottomText);
       battleNotes=getNotes(en.text)||getNotes(bottomText);
@@ -646,7 +674,7 @@
         })();
       if(chartGeo?.crops){
         if(rightPanel&&cropDebug)for(const [k,c] of Object.entries(chartGeo.crops))cropDebug.regions.push({name:"2P "+k,color:"pink",points:c.points});
-        let rows=await readChartRows(chartGeo.crops,worker,workerFor,null,true);
+        let rows=await readChartRows(chartGeo.crops,worker,workerFor,null,true,artistEvidence);
         const quickTitle=rows.title[0]||"", quickArtist=rows.artist[0]||"";
         const quickType=difficultyFromRow(rows.difficulty[0]);
         const normalizedQuick=normalize(quickTitle);
@@ -658,7 +686,7 @@
         const q=goodQuickCandidate?matchSong([{text:quickTitle,titleOnly:true},{text:quickArtist,artistOnly:true}],quickType,null,null,songs,true):null;
         const strongQuick=q?.match && q.confidence>=.72 && q.titleEvidence>=125 &&
           q.match.song_key===matched.match.song_key && q.match.difficulty===matched.match.difficulty;
-        if(!strongQuick)rows=await readChartRows(chartGeo.crops,worker,workerFor,rows);
+        if(!strongQuick)rows=await readChartRows(chartGeo.crops,worker,workerFor,rows,false,artistEvidence);
         if(cropDebug)cropDebug.chartFastPath=Boolean(strongQuick);
         const types=new Set(rows.difficulty.map(difficultyFromRow).filter(Boolean));
         const type=types.size===1?[...types][0]:null;
@@ -732,7 +760,21 @@
       matched.match.max_ex = fixedNotes * 2;
     }
 
-    const overlayAnchor=window.IIDXResultGeometry.chartOverlayAnchor(songLines);
+    // Reuse the artist reader's source-space bounding boxes. Never combine
+    // independently rectified crop-relative coordinates or select the title
+    // simply because it was the nearest OCR line to the difficulty banner.
+    const expectedArtist=normalize(matched.match?.artist);
+    const proof=[...artistEvidence.lines,...broadArtistLines.map(l=>({...l,source:"broad artist row"}))]
+      .filter(l=>expectedArtist&&normalize(l.text)&&l.y1>l.y0&&l.x1>l.x0)
+      .map(l=>({l,match:similarity(normalize(l.text),expectedArtist)}))
+      .filter(v=>v.match>=(expectedArtist.length<=4?1:.70)||
+        (v.l.source==="DP artist row"&&expectedArtist.length>=3&&expectedArtist.length<=4&&
+          normalize(v.l.text).startsWith(expectedArtist)&&normalize(v.l.text).length<=expectedArtist.length+2))
+      .sort((a,b)=>Number(b.l.source==="DP artist row")-Number(a.l.source==="DP artist row")||
+        Number(b.l.source==="rectified artist row")-Number(a.l.source==="rectified artist row")||
+        b.match-a.match||(b.l.confidence||0)-(a.l.confidence||0))[0]?.l;
+    const overlayAnchor=global.IIDXResultGeometry.chartOverlayAnchor(proof);
+    if(cropDebug&&overlayAnchor)cropDebug.overlayArtist=overlayAnchor;
     return {matched,difficulty,level,bottomText,measuredChartType,legacyChartEvidence,overlayAnchor};
   }
   global.IIDXResultChart={loadSongs,resetSongs,read};

@@ -1766,227 +1766,34 @@ async function uploadOcrFeedback() {
     }
   }
 }
-let lastOverlayDataUrl = null;
+let lastOverlayUrl = null;
 let lastOverlayFileName = "iidx_dog_result.jpg";
+let overlayRequest = 0;
 
 async function renderTierOverlayForPhoto(file, data) {
   const card = document.getElementById("scanner-overlay-card");
   const imgEl = document.getElementById("scanner-overlay-preview");
   const tierTextEl = document.getElementById("scanner-overlay-tier-text");
   if (!card || !imgEl) return;
-
-  card.style.display = "none";
-  lastOverlayDataUrl = null;
-  if (!file || !data || !data.song_key) return;
-
-  try {
-    const q = new URLSearchParams({
-      song_key: data.song_key,
-      difficulty: data.difficulty || "ANOTHER"
-    });
-    const res = await fetch(`/api/chart-tier?${q.toString()}`);
-    if (!res.ok) return;
-    const tierInfo = await res.json();
-
-    const isDbm = (data.battle_type || "").toUpperCase() === "DBM";
-    let badgeLabel = "";
-    if (isDbm && tierInfo.dbm_label) {
-      badgeLabel = tierInfo.dbm_label.replace(/\s+/, " · ");
-    } else if (!isDbm && tierInfo.dbr_tier) {
-      badgeLabel = `DBR · ${tierInfo.dbr_tier}`;
-    } else if (tierInfo.dbr_tier) {
-      badgeLabel = `DBR · ${tierInfo.dbr_tier}`;
-    } else if (tierInfo.dbm_label) {
-      badgeLabel = tierInfo.dbm_label.replace(/\s+/, " · ");
-    }
-
-    // Do not render overlay if unclassified (未划分)
-    if (!badgeLabel) return;
-
-    const imgUrl = URL.createObjectURL(file);
-    const img = await new Promise((resolve, reject) => {
-      const i = new Image();
-      i.onload = () => resolve(i);
-      i.onerror = reject;
-      i.src = imgUrl;
-    });
-    URL.revokeObjectURL(imgUrl);
-
-    const maxW = 1920;
-    const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
-    const cw = Math.round(img.naturalWidth * scale);
-    const ch = Math.round(img.naturalHeight * scale);
-
-    const canvas = document.createElement("canvas");
-    canvas.width = cw;
-    canvas.height = ch;
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(img, 0, 0, cw, ch);
-
-    // Compact badge matching artist-name height, aligned on the exact artist row directly above ANOTHER/HYPER
-    const anchor = data.overlay_anchor || null;
-    let fontSize = Math.max(12, Math.round(ch * 0.0155));
-    if (anchor && anchor.artist_y0 != null && anchor.artist_y1 != null) {
-      const artistPxH = (anchor.artist_y1 - anchor.artist_y0) * ch;
-      if (artistPxH > 8 && artistPxH < ch * 0.06) {
-        fontSize = Math.max(11, Math.min(Math.round(ch * 0.018), Math.round(artistPxH * 0.80)));
-      }
-    } else if (anchor && anchor.diff_y0 != null && anchor.diff_y1 != null) {
-      const diffPxH = (anchor.diff_y1 - anchor.diff_y0) * ch;
-      if (diffPxH > 8 && diffPxH < ch * 0.06) {
-        fontSize = Math.max(11, Math.min(Math.round(ch * 0.018), Math.round(diffPxH * 0.78)));
-      }
-    }
-    const padX = Math.max(6, Math.round(fontSize * 0.48));
-    const padY = Math.max(2, Math.round(fontSize * 0.18));
-
-    ctx.font = `800 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    // Replace hard-to-read Unicode circled digits (①-⑳) with a crisp canvas-drawn filled circle + bold numeral
-    const circledMatch = badgeLabel.match(/^(.*?)([\u2460-\u2473])(.*)$/);
-    let circledInfo = null;
-    let contentW = 0;
-    let boxH = Math.round(fontSize + padY * 2);
-    if (circledMatch) {
-      const prefix = circledMatch[1];
-      const numStr = String(circledMatch[2].charCodeAt(0) - 0x2460 + 1);
-      const suffix = circledMatch[3];
-      const prefixW = prefix ? ctx.measureText(prefix).width : 0;
-      const suffixW = suffix ? ctx.measureText(suffix).width : 0;
-      const circleR = Math.max(7, Math.round(fontSize * (numStr.length > 1 ? 0.62 : 0.56)));
-      const gap = Math.max(2, Math.round(fontSize * 0.10));
-      contentW = prefixW + (prefix ? gap : 0) + circleR * 2 + (suffix ? gap + suffixW : 0);
-      boxH = Math.max(boxH, circleR * 2 + Math.max(4, Math.round(padY * 1.5)));
-      circledInfo = { prefix, numStr, suffix, prefixW, circleR, gap };
-    } else {
-      contentW = ctx.measureText(badgeLabel).width;
-    }
-    const boxW = Math.round(contentW + padX * 2);
-
-    let bx, by;
-    if (anchor && anchor.diff_y0 != null && anchor.diff_x0 != null) {
-      const diffTopY = anchor.diff_y0 * ch;
-      const diffH = Math.max(12, (anchor.diff_y1 - anchor.diff_y0) * ch);
-      // Place vertically centered on the exact artist row
-      const artistCy = (anchor.artist_y0 != null && anchor.artist_y1 != null)
-        ? ((anchor.artist_y0 + anchor.artist_y1) * 0.5) * ch
-        : (diffTopY - diffH * 0.82);
-      by = Math.round(artistCy - boxH / 2);
-      // Keep bottom cleanly above the difficulty bar
-      if (by + boxH > diffTopY - 3) {
-        by = Math.round(diffTopY - 3 - boxH);
-      }
-      // Place horizontally over the left side of ANOTHER/HYPER, nudging left if needed to avoid artist text
-      bx = Math.round(anchor.diff_x0 * cw + Math.round(boxW * 0.05));
-      if (anchor.artist_x0 != null) {
-        const artistLeftX = anchor.artist_x0 * cw;
-        const minGap = Math.max(8, Math.round(fontSize * 0.55));
-        if (bx + boxW > artistLeftX - minGap) {
-          bx = Math.round(artistLeftX - minGap - boxW);
-        }
-      }
-    } else {
-      // Fallback using gauge geometry (artist row sits around gy2 + 1.72 * vUnit)
-      let anchorCx = cw * 0.285;
-      let anchorCy = ch * 0.858;
-      const g = data.client_gauge;
-      if (g && g.gauge_box) {
-        const gx1 = g.gauge_box.x1;
-        const gx2 = g.gauge_box.x2;
-        const gy2 = g.gauge_box.y2;
-        const bw = Math.max(0.14, gx2 - gx1);
-        const aspect = (cw && ch) ? (cw / ch) : (4 / 3);
-        const vUnit = Math.min(bw * aspect * 0.725, (0.985 - gy2) / 1.92);
-        const is2P = g.player_side !== "1P";
-        anchorCx = (is2P ? (gx1 - 1.06 * bw) : (gx2 + 0.52 * bw)) * cw;
-        anchorCy = Math.min(0.92, gy2 + 1.72 * vUnit) * ch;
-      }
-      bx = Math.round(anchorCx - boxW / 2);
-      by = Math.round(anchorCy - boxH / 2);
-    }
-
-    bx = Math.min(cw - boxW - 12, Math.max(12, bx));
-    by = Math.min(ch - boxH - 12, Math.max(12, by));
-    const radius = Math.round(boxH * 0.26);
-
-    ctx.save();
-    ctx.shadowColor = "rgba(0, 0, 0, 0.7)";
-    ctx.shadowBlur = 8;
-    ctx.shadowOffsetY = 2;
-
-    ctx.beginPath();
-    ctx.moveTo(bx + radius, by);
-    ctx.lineTo(bx + boxW - radius, by);
-    ctx.quadraticCurveTo(bx + boxW, by, bx + boxW, by + radius);
-    ctx.lineTo(bx + boxW, by + boxH - radius);
-    ctx.quadraticCurveTo(bx + boxW, by + boxH, bx + boxW - radius, by + boxH);
-    ctx.lineTo(bx + radius, by + boxH);
-    ctx.quadraticCurveTo(bx, by + boxH, bx, by + boxH - radius);
-    ctx.lineTo(bx, by + radius);
-    ctx.quadraticCurveTo(bx, by, bx + radius, by);
-    ctx.closePath();
-
-    ctx.fillStyle = "rgba(11, 16, 32, 0.88)";
-    ctx.fill();
-
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
-    ctx.lineWidth = Math.max(1.2, ch * 0.0016);
-    ctx.strokeStyle = isDbm ? "#fcd34d" : "#38bdf8";
-    ctx.stroke();
-
-    const accentColor = isDbm ? "#fcd34d" : "#38bdf8";
-    ctx.font = `800 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    ctx.fillStyle = accentColor;
-    ctx.textBaseline = "middle";
-    const midY = by + boxH / 2;
-    if (circledInfo) {
-      let curX = bx + padX;
-      if (circledInfo.prefix) {
-        ctx.textAlign = "left";
-        ctx.fillText(circledInfo.prefix, curX, midY + 0.5);
-        curX += circledInfo.prefixW + circledInfo.gap;
-      }
-      const cx = curX + circledInfo.circleR;
-      ctx.beginPath();
-      ctx.arc(cx, midY, circledInfo.circleR, 0, Math.PI * 2);
-      ctx.fillStyle = accentColor;
-      ctx.fill();
-
-      const numFont = Math.max(10, Math.round(fontSize * (circledInfo.numStr.length > 1 ? 0.74 : 0.88)));
-      ctx.font = `900 ${numFont}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-      ctx.fillStyle = "#0b1020";
-      ctx.textAlign = "center";
-      ctx.fillText(circledInfo.numStr, cx, midY + 0.5);
-
-      if (circledInfo.suffix) {
-        curX += circledInfo.circleR * 2 + circledInfo.gap;
-        ctx.font = `800 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-        ctx.fillStyle = accentColor;
-        ctx.textAlign = "left";
-        ctx.fillText(circledInfo.suffix, curX, midY + 0.5);
-      }
-    } else {
-      ctx.textAlign = "left";
-      ctx.fillText(badgeLabel, bx + padX, midY + 0.5);
-    }
-    ctx.restore();
-
-    lastOverlayDataUrl = canvas.toDataURL("image/jpeg", 0.92);
-    const safeTitle = String(data.title || "result").replace(/[^a-zA-Z0-9\u3040-\u30ff\u4e00-\u9fff_-]/g, "_").slice(0, 32);
-    lastOverlayFileName = `${safeTitle}_${badgeLabel.replace(/\s+/g, "_")}.jpg`;
-
-    imgEl.src = lastOverlayDataUrl;
-    if (tierTextEl) tierTextEl.innerText = badgeLabel;
-    card.style.display = "block";
-  } catch (e) {
-    console.warn("Tier overlay generation failed:", e);
-  }
+  const request=++overlayRequest;
+  card.style.display="none";
+  if(lastOverlayUrl)URL.revokeObjectURL(lastOverlayUrl);
+  lastOverlayUrl=null;imgEl.removeAttribute("src");
+  try{
+    const out=await window.IIDXTierOverlay.render(file,data);
+    if(!out||request!==overlayRequest)return;
+    lastOverlayUrl=URL.createObjectURL(out.blob);
+    lastOverlayFileName=out.fileName;
+    imgEl.src=lastOverlayUrl;
+    if(tierTextEl)tierTextEl.innerText=out.badgeLabel;
+    card.style.display="block";
+  }catch(error){console.warn("Tier overlay generation failed:",error);}
 }
 
 function downloadTierOverlayPhoto() {
-  if (!lastOverlayDataUrl) return;
+  if (!lastOverlayUrl) return;
   const a = document.createElement("a");
-  a.href = lastOverlayDataUrl;
+  a.href = lastOverlayUrl;
   a.download = lastOverlayFileName;
   document.body.appendChild(a);
   a.click();
@@ -2577,11 +2384,16 @@ async function handleBatchImageUpload(fileList, retryUnknownKey=null, reloadMode
               ` : ''}
               ${retryable.length?`<button type="button" id="batch-retry-not-sent" class="btn-secondary" data-no-i18n>重试 ${retryable.length} 张未提交照片</button>`:""}
               ${batch.startupError&&retryable.length&&typeof window.prepareIIDXPhotoRecognition==="function"?`<button type="button" id="batch-reload-model" class="btn-secondary" data-no-i18n>重新加载识别模型并重试</button>`:""}
+              ${files.length>1&&batchRecognizedItems.length? `
+                <button type="button" id="btn-batch-tier-overlays" class="btn-primary" style="width:auto;font-size:.85rem;padding:.5rem .85rem;" data-no-i18n>一键保存角标图片</button>
+                <button type="button" id="btn-share-batch-tier-overlays" class="btn-secondary" data-no-i18n hidden>分享／保存到相册</button>
+              `:""}
               <button type="button" class="btn-secondary" style="font-size: 0.8rem; padding: 0.45rem 0.9rem;" onclick="clearBatchScanResults()">
                 🗑️ 清空列表
               </button>
             </div>
           </div>
+          <div id="batch-tier-export-status" data-no-i18n role="status" style="font-size:0.8rem;color:var(--text-secondary);margin-top:.5rem;"></div>
           <div id="batch-ocr-feedback-status" style="display: none; font-size: 0.76rem; margin-top: 0.5rem;"></div>
           ${jumpPillsHtml}
         </div>
@@ -2597,6 +2409,9 @@ async function handleBatchImageUpload(fileList, retryUnknownKey=null, reloadMode
       batch.startupError?retryUnknownKey:null,false,batch.startupError?selectedPhotos:null));
     document.getElementById("batch-reload-model")?.addEventListener("click",()=>handleBatchImageUpload(
       retryable,retryUnknownKey,true,selectedPhotos));
+    const exportButton=document.getElementById("btn-batch-tier-overlays");
+    exportButton?.addEventListener("click",()=>saveBatchTierOverlays(batchRecognizedItems,exportButton,
+      document.getElementById("batch-tier-export-status"),document.getElementById("btn-share-batch-tier-overlays")));
   };
   batch.update();
 
@@ -2868,6 +2683,48 @@ function appendBatchSkippedCard(fileName, previewUrl, reason, failIdx, debug, la
   if (debug) mountBatchOcrCropDebug(card, previewUrl, debug.cropDebug);
   for(const img of card.querySelectorAll("img"))img.addEventListener("error",()=>img.remove(),{once:true});
   batchList.appendChild(card);
+}
+
+async function saveBatchTierOverlays(items,button,status,shareButton){
+  const isCurrent=()=>button.isConnected;
+  if(button.disabled)return;
+  button.disabled=true;
+  if(shareButton){shareButton.hidden=true;shareButton.onclick=null;}
+  status.textContent="正在生成角标图片…";
+  try{
+    const result=await IIDXTierOverlay.renderBatch(items,{isCurrent,onProgress:(n,total)=>{
+      if(isCurrent())status.textContent=`生成角标图片 ${n}/${total}…`;
+    }});
+    if(!result||!isCurrent())return;
+    const {files,unclassified,unplaced,failed}=result;
+    const summary=`已生成 ${files.length} 张 · 未分类 ${unclassified} 张 · 无可靠角标位置 ${unplaced} 张 · 失败 ${failed} 张`;
+    status.textContent=summary;
+    if(!files.length)return;
+    let canShare=false;
+    try{canShare=typeof navigator.share==="function"&&Boolean(navigator.canShare?.({files}));}catch(_){}
+    const share=()=>navigator.share({files,title:"IIDX.DOG 角标成绩图"});
+    if(canShare&&shareButton){
+      shareButton.hidden=false;
+      shareButton.onclick=async()=>{
+        try{await share();}
+        catch(error){if(error.name!=="AbortError")status.textContent=summary+" · 无法打开分享，请使用 ZIP 下载";}
+      };
+    }
+    // On phones, native multiple-image sharing lets the owner save to Photos.
+    // When the browser no longer has transient activation after processing,
+    // the explicit share button remains available and ZIP is the one-click fallback.
+    if(canShare&&navigator.userActivation?.isActive!==false){
+      try{await share();return;}
+      catch(error){if(error.name==="AbortError")return;}
+    }
+    const zip=await IIDXTierOverlay.zipFiles(files);
+    if(!isCurrent())return;
+    const url=URL.createObjectURL(zip),a=document.createElement("a");
+    a.href=url;a.download=`IIDX_DOG_角标_${files.length}张.zip`;
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+  }catch(error){if(isCurrent())status.textContent=`导出失败：${error.message||error}`;}
+  finally{if(isCurrent())button.disabled=false;}
 }
 
 function clearBatchScanResults() {

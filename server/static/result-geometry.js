@@ -795,34 +795,40 @@ window.IIDXTimingGeometry={locate};
     };
 
   }
-  function chartOverlayAnchor(songLines){
-    // Compute exact overlay anchor from OCR line bboxes (artist row directly above ANOTHER/HYPER)
-    let overlayAnchor = null;
-    try {
-      const validLines = songLines.filter((l) => l && l.y1 > l.y0 && l.x1 > l.x0);
-      const diffLine =
-        validLines.find((l) => /(ANOTHER|HYPER|NORMAL|LEGGENDARIA|BEGINNER)/i.test(l.text)) ||
-        validLines.find((l) => /NOTES/i.test(l.text));
-      if (diffLine) {
-        const diffH = Math.max(0.012, diffLine.y1 - diffLine.y0);
-        // Artist line sits immediately above diffLine (closest line above diffLine.y0 within ~2.4*diffH)
-        const aboveDiff = validLines
-          .filter((l) => l.y < diffLine.y0 - diffH * 0.15 && l.y >= diffLine.y0 - diffH * 2.5 &&
-            !/(ANOTHER|HYPER|NORMAL|LEGGENDARIA|BEGINNER|NOTES)/i.test(l.text))
-          .sort((a, b) => b.y - a.y);
-        const artistLine = aboveDiff.length ? aboveDiff[0] : null;
-        overlayAnchor = {
-          diff_x0: diffLine.x0,
-          diff_y0: diffLine.y0,
-          diff_y1: diffLine.y1,
-          artist_x0: artistLine ? artistLine.x0 : null,
-          artist_y0: artistLine ? artistLine.y0 : null,
-          artist_y1: artistLine ? artistLine.y1 : null
-        };
-      }
-    } catch (_) {}
-
-    return overlayAnchor;
+  // Convert a line measured on a rectified chart crop back to source pixels.
+  // Both tight chart crops and the DP-emblem chart reader use this contract.
+  function projectChartLine(line, corners, width, height){
+    if(!corners||corners.length!==4||!width||!height||
+      ![line.x0,line.x1,line.y0,line.y1].every(Number.isFinite)||
+      line.x0<-.02||line.x1>1.02||line.y0<-.02||line.y1>1.02||
+      line.x1<=line.x0||line.y1<=line.y0)return null;
+    const map=(x,y)=>[0,1].map(i=>(
+      corners[0][i]*(1-x)*(1-y)+corners[1][i]*x*(1-y)+
+      corners[2][i]*x*y+corners[3][i]*(1-x)*y));
+    const points=[map(line.x0,line.y0),map(line.x1,line.y0),
+      map(line.x1,line.y1),map(line.x0,line.y1)];
+    return {...line,points:points.map(([x,y])=>[x/width,y/height]),
+      x0:Math.min(points[0][0],points[3][0])/width,
+      x1:Math.max(points[1][0],points[2][0])/width,
+      y0:points[0][1]/height,y1:points[3][1]/height};
   }
-  global.IIDXResultGeometry={chartFallbackRegion,chartOverlayAnchor,median,locateRightSmallCB,locateOptionStripeCB,projectLine,compactRightCrop,measureTimingGlyphBands,fitOptionAnchoredScore,optionParallelCrop,fitOrangeTopEdge,drawRectifiedColumns,projectGaugeFromOptionTab,optionTextBounds,fitLongOptionRail,measureOptionTextHeight};
+  // Rendering consumes an already verified artist line, never guesses from
+  // the title, difficulty bar or gauge location.
+  function chartOverlayAnchor(artistLine){
+    if(!artistLine||![artistLine.x0,artistLine.x1,artistLine.y0,artistLine.y1].every(Number.isFinite)||
+      artistLine.x0<0||artistLine.x1>1||artistLine.y0<0||artistLine.y1>1||
+      artistLine.x1<=artistLine.x0||artistLine.y1<=artistLine.y0)return null;
+    return {artist_x0:artistLine.x0,artist_x1:artistLine.x1,
+      artist_y0:artistLine.y0,artist_y1:artistLine.y1,
+      source:artistLine.source,artist_points:artistLine.points||null};
+  }
+  function placeArtistBadge(anchor,cw,ch,boxW,boxH,fontSize){
+    if(!anchor||![anchor.artist_x0,anchor.artist_y0,anchor.artist_y1].every(Number.isFinite))return null;
+    const gap=Math.max(8,Math.round(fontSize*.55));
+    const bx=Math.floor(anchor.artist_x0*cw-gap-boxW);
+    const by=Math.round((anchor.artist_y0+anchor.artist_y1)*.5*ch-boxH/2);
+    if(bx<12||by<12||bx+boxW>cw-12||by+boxH>ch-12)return null;
+    return {bx,by};
+  }
+  global.IIDXResultGeometry={chartFallbackRegion,chartOverlayAnchor,projectChartLine,placeArtistBadge,median,locateRightSmallCB,locateOptionStripeCB,projectLine,compactRightCrop,measureTimingGlyphBands,fitOptionAnchoredScore,optionParallelCrop,fitOrangeTopEdge,drawRectifiedColumns,projectGaugeFromOptionTab,optionTextBounds,fitLongOptionRail,measureOptionTextHeight};
 })(window);
