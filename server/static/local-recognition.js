@@ -356,7 +356,7 @@
       x2: clamp(gx1 + 0.93 * bw), y2: clamp(gy2 + 0.14 * vUnit)
     };
     if(!optionAnchor)debugRect("USE OPTION", optRect, "green");
-    const lampCrop=window.IIDXResultLamp.prepare({canvas,gauge,recovered,cropDebug,debugRect,gx1,gy2,bw,vUnit,clamp});
+    const lampCrop=window.IIDXResultLamp.prepare({canvas,gauge,optionAnchor,recovered,cropDebug,debugRect,gx1,gy2,bw,vUnit,clamp});
     await checkpoint("读取按键选项和结算灯");
     const {optionText,isBattle,battleType,mirrorType,mirrorDesc,hasAscr}=await window.IIDXBattleOption.read({
       canvas,worker,optRect,optionAnchor,recognizeRegion

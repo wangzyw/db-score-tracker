@@ -235,6 +235,28 @@ class TestWebLocalRecognition(unittest.TestCase):
         self.assertTrue(all(n in (1, 3) for n in counts), counts)
         return counts
 
+    def test_anchored_assist_photo_does_not_infer_failed_from_red_background(self):
+        result = self.page.evaluate("""
+          async () => {
+            const canvas=document.createElement("canvas");
+            canvas.width=300;canvas.height=100;
+            const ctx=canvas.getContext("2d");
+            ctx.fillStyle="#be3326";ctx.fillRect(0,0,300,100);
+            const gauge={has_gauge:true,player_side:"2P",is_failed:true,
+                         is_hard:false,gauge_pct:90,border_80_ratio:.4};
+            const lamp=await IIDXResultLamp.read({
+              canvas,gauge,optionAnchor:{candidate:{side:"2P"}},recovered:null,
+              hasAscr:true,clearFit:null,clrRect:{x1:0,y1:0,x2:1,y2:1},
+              checkpoint:async()=>{}
+            });
+            return {lamp,failed:gauge.is_failed};
+          }
+        """)
+        self.assertIsNone(result["lamp"]["displayed"])
+        self.assertIsNone(result["lamp"]["trueLamp"])
+        self.assertIsNone(result["failed"])
+        self.assertFalse(result["lamp"]["safeToSubmit"])
+
     def test_right_panel_photo_uses_sloped_option_anchor(self):
         name = "Next-stAge-2P.jpeg"
         expected = json.loads(PRIVATE_EXPECTATIONS.read_text(encoding="utf-8"))[name]["expected"]

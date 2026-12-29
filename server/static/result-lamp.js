@@ -702,12 +702,16 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
       sufficientlyRed:tops.length,curvePanel:borderRatio>=.32?"ASSIST":"EASY"};
   }
 
-  function prepare({canvas,gauge,recovered,cropDebug,debugRect,gx1,gy2,bw,vUnit,clamp}){
+  function prepare({canvas,gauge,optionAnchor,recovered,cropDebug,debugRect,gx1,gy2,bw,vUnit,clamp}){
     const clrRect = {
       x1: clamp(gx1 + 0.54 * bw), y1: clamp(gy2 + 0.24 * vUnit),
       x2: clamp(gx1 + 0.90 * bw), y2: clamp(gy2 + 0.38 * vUnit)
     };
-    const clearFit=recovered?window.IIDXResultGeometry.fitOptionAnchoredScore(canvas,gauge,true):null;
+    // The ordinary 2P photo path has its own independently measured orange
+    // option stripe too. Use its rails to crop the actual CLEAR TYPE text,
+    // not the axis-aligned region that can include red background.
+    const rightPhoto=optionAnchor?.candidate?.side==="2P";
+    const clearFit=recovered||rightPhoto?window.IIDXResultGeometry.fitOptionAnchoredScore(canvas,rightPhoto?optionAnchor.gauge:gauge,true):null;
     if(clearFit&&cropDebug){
       cropDebug.regions.push({name:"CLEAR TYPE · measured rails",color:"lime",points:clearFit.points});
       cropDebug.clearRails=clearFit.rails;
@@ -759,7 +763,13 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
     const geometryLamp=(recovered||optionAnchor?.independentRight)?lampFromOptionGeometry(canvas,gauge):null;
     if(optionAnchor?.independentRight&&geometryLamp?.sourceEnd){gauge.border_80_ratio=geometryLamp.borderRatio;gauge.is_hard=geometryLamp.isHard;gauge.gauge_pct=geometryLamp.exactGaugePct;}
     if(cropDebug)cropDebug.lampProbe=geometryLamp;
-    const isFailed = recovered?forcedFail:detectClearTypeFailed(canvas, clrRect);
+    // A confirmed printed marker outranks any color-area heuristic.
+    const anchoredAssistPhoto=hasAscr&&Boolean(recovered||optionAnchor?.candidate?.side==="2P");
+    // A-SCR always prints A-CLEAR or FAILED. If neither word is proved,
+    // leave the lamp unknown instead of accepting red background pixels.
+    const markerMissing=anchoredAssistPhoto&&!measuredClear;
+    const isFailed = measuredClear?measuredClear==="FAILED":markerMissing?false:recovered?forcedFail:detectClearTypeFailed(canvas, clrRect);
+    gauge.is_failed=markerMissing?null:isFailed;
     const resultPanel = optionAnchor?.independentRight&&!geometryLamp?.sourceEnd?"UNKNOWN":gauge.is_hard
       ? "HARD"
       : (gauge.has_gauge
@@ -775,12 +785,12 @@ global.IIDXMachineLamp={read:canvas=>compare(canvas).marker,compare};
       : (isFailed ? "FAILED" : (gauge.is_hard ? "H-CLEAR" : (gauge.in_red_zone ? "E-CLEAR" : "A-CLEAR")));
     const displayedLamp = isFailed ? "FAILED" : (hasAscr ? "A-CLEAR" : trueLamp);
 
-    const finalDisplayed=recovered?measuredClear:displayedLamp;
-    const finalTrue=recovered?(forcedFail?"FAILED":geometryLamp?.sourceEnd&&measuredClear?window.IIDXLampRules.resolveTrueLamp({
+    const finalDisplayed=markerMissing?null:recovered?measuredClear:displayedLamp;
+    const finalTrue=markerMissing?null:recovered?(forcedFail?"FAILED":geometryLamp?.sourceEnd&&measuredClear?window.IIDXLampRules.resolveTrueLamp({
           isFailed:false,displayedLamp:measuredClear,resultPanel:geometryLamp.curvePanel,assistGaugePct:geometryLamp.exactGaugePct
         }):null):trueLamp;
-    return {displayed:finalDisplayed,trueLamp:finalTrue,safeToSubmit:!optionAnchor?.independentRight||isFailed||Boolean(geometryLamp?.sourceEnd),
-      debugMessage:recovered?"独立选项条锚点；EX 与五判分开读取。":`结算灯：显示 ${displayedLamp} → 真灯 ${trueLamp} (Gauge ${gauge.gauge_pct}%)`};
+    return {displayed:finalDisplayed,trueLamp:finalTrue,safeToSubmit:!markerMissing&&(!optionAnchor?.independentRight||isFailed||Boolean(geometryLamp?.sourceEnd)),
+      debugMessage:markerMissing?"CLEAR TYPE 未能确认，拒绝自动存分。":recovered?"独立选项条锚点；EX 与五判分开读取。":`结算灯：显示 ${displayedLamp} → 真灯 ${trueLamp} (Gauge ${gauge.gauge_pct}%)`};
   }
   global.IIDXResultLamp={prepare,read,readGaugeCurve,quickFailed};
 })(window);
