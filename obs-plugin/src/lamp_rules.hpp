@@ -46,6 +46,18 @@ inline GaugePanelType gauge_panel_from_string(const std::string &s) {
     return GaugePanelType::Unknown;
 }
 
+// Only a successful 60%-border Assist result needs the right-edge gauge line.
+inline bool requires_assist_endpoint(bool is_failed, GaugePanelType result_panel, GaugePanelType play_hint) {
+    if (is_failed || result_panel == GaugePanelType::Hard || result_panel == GaugePanelType::ExHard ||
+        play_hint == GaugePanelType::Hard || play_hint == GaugePanelType::ExHard) return false;
+    return result_panel == GaugePanelType::Assist60 ||
+        (result_panel == GaugePanelType::Unknown && play_hint == GaugePanelType::Assist60);
+}
+
+inline bool wait_for_assist_endpoint(bool required, int endpoint_pct, bool timed_out, bool valid_play_end) {
+    return required && endpoint_pct < 0 && (!timed_out || !valid_play_end);
+}
+
 inline std::string resolve_true_lamp(
     bool is_failed,
     GaugePanelType result_panel,

@@ -48,7 +48,7 @@ struct ScoreRecord {
     std::string mirror_type; // "RAN/RAN", "OFF/MIR", "MIR/OFF", "MIR/MIR"
     bool has_ascr = false;
     bool ascr_known = true;
-    bool needs_review() const { return battle_type == "DB?" || mirror_type.empty() || !ascr_known; }
+    bool needs_review() const { return battle_type == "DB?" || mirror_type.empty() || !ascr_known || true_lamp.empty(); }
     std::string clear_lamp;
     std::string true_lamp;
     std::string lamp_reason;
@@ -159,6 +159,9 @@ private:
     int result_retries_ = 0, option_retries_ = 0;
     Clock::time_point next_result_chart_retry_=Clock::time_point::min();
     bool pending_lamp_read_ = false;
+    bool pending_assist_wait_ = false;
+    bool pending_assist_clear_confirmed_ = false;
+    Clock::time_point pending_assist_since_ = Clock::time_point::min();
     uint64_t pending_chart_session_ = 0;
     bool pending_chart_verified_ = false;
     std::string pending_chart_provenance_;

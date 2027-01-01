@@ -38,6 +38,12 @@ constexpr Box PLAY_FAST         = {1692, 180, 75, 18};
 constexpr Box PLAY_SLOW         = {1692, 132, 75, 18};
 
 constexpr Box RESULT_GAUGE      = {1368, 751, 504, 259};
+// The graph itself is mirrored differently from the option/digit panel.
+// Settled independent BCS/Flamingo result frames put its right interior
+// at x548 (1P) and x1870 (2P); the terminal samples stay 3–4px inside.
+constexpr Box RESULT_GAUGE_1P   = {48, 751, 504, 259};
+constexpr int RESULT_ENDPOINT_1P_X = 545;
+constexpr int RESULT_ENDPOINT_2P_X = 1866;
 constexpr Box RESULT_OPTION     = {1492, 726, 377, 21};
 constexpr Box RESULT_CLEARTYPE  = {1704, 637, 164, 30};
 constexpr Box RESULT_SCORE      = {1705, 498, 164, 37};
@@ -378,7 +384,7 @@ struct ResultGaugeInfo {
 };
 
 ResultGaugeInfo analyze_result_gauge(const uint8_t *bgra, int stride, const std::string &side) {
-    Rect r = to_rect(RESULT_GAUGE, side, true);
+    Rect r = to_rect(side == "1P" ? RESULT_GAUGE_1P : RESULT_GAUGE, side, false);
     int w = r.w, h = r.h;
     int bot_red = 0, bot_grn = 0, bot_blu = 0, bot_tot = 0;
     for (int y = h / 2; y < h - 4; y += 2) {
@@ -418,45 +424,50 @@ ResultGaugeInfo analyze_result_gauge(const uint8_t *bgra, int stride, const std:
     double border_ratio = (double)(border_y - y_red_top) / std::max(1, h - 6 - y_red_top);
     int border_pct = (border_ratio >= 0.32) ? 60 : 80;
 
-    int mid_red_bg = med_row(std::min(border_y - 4, y_red_top + 8), 2);
-    int mid_grn_bg = med_row(std::min(h - 10, border_y + 14), 1);
-    int line_band = std::max(2, (int)(h * 0.012));
-    std::vector<int> pts;
-    for (int x = w - 4; x >= (int)(w * 0.85); --x) {
-        int best_y = -1;
-        double best_v = 55.0;
-        for (int y = y_red_top + 2; y < h - 6; ++y) {
-            bool near_b = std::abs(y - border_y) <= line_band;
-            const uint8_t *px = bgra + (size_t)(r.y + y) * stride + (r.x + x) * 4;
-            int b = px[0], g = px[1], rv = px[2];
-            double gv = g - std::max(rv, b) + (g - mid_grn_bg);
-            double rvv = rv - std::max(g, b) + (rv - mid_red_bg);
-            if (!near_b && g >= 95 && g - mid_grn_bg >= 28 && g >= rv && gv >= best_v) {
-                best_y = y; best_v = gv;
-            }
-            if (rv >= 135 && rv - mid_red_bg >= 30 && (!near_b || rv - std::max(g, b) >= 45) && rvv >= best_v) {
-                best_y = y; best_v = rvv;
-            }
-        }
-        if (best_y >= 0) pts.push_back(best_y);
-        if (pts.size() >= 6) break;
-    }
+    const bool is_assist = border_pct == 60;
+    // A clear on an 80% panel needs no endpoint reading.
+    if (!is_assist) return {true, false, false, true, -1};
 
-    int pct = 65;
-    if (!pts.empty()) {
-        std::sort(pts.begin(), pts.end());
-        int end_y = pts[pts.size() / 2];
-        if (end_y <= border_y) {
-            pct = (int)std::llround(border_pct + (100.0 - border_pct) * (border_y - end_y) / std::max(1, border_y - y_red_top));
-        } else {
-            pct = std::min(border_pct - 1, (int)std::llround(border_pct * (double)(h - 6 - end_y) / std::max(1, h - 6 - border_y)));
+    // The normalized chart has a fixed right-edge sampling column. Only
+    // tolerate two pixels of horizontal jitter; never walk backwards through
+    // historical HP to find a stronger/older line.
+    const int endpoint_x = (side == "1P" ? RESULT_ENDPOINT_1P_X : RESULT_ENDPOINT_2P_X) - r.x;
+    auto endpoint_score = [&](int x, int y) {
+        const uint8_t *px = bgra + (size_t)(r.y + y) * stride + (r.x + x) * 4;
+        int b = px[0], g = px[1], rv = px[2];
+        int red = rv >= 75 && rv - std::max(g,b) >= 30 ? rv - med_row(y,2) : 0;
+        int green = g >= 60 && g - std::max(rv,b) >= 20 ? g - med_row(y,1) : 0;
+        int score = std::max(red,green);
+        // Avoid mistaking the horizontal clear border itself for a line.
+        if (std::abs(y-border_y) <= 2 && score < 30) return 0;
+        return score;
+    };
+    int end_y = -1, best_score = 24;
+    for (int y = y_red_top + 2; y < h - 6; ++y) {
+        int score = endpoint_score(endpoint_x,y);
+        if (score <= best_score) continue;
+        int neighbors = 0;
+        for (int dx : {-2,-1,1,2}) {
+            for (int dy=-5; dy<=5; ++dy) {
+                if (y+dy < y_red_top+2 || y+dy >= h-6) continue;
+                if (endpoint_score(endpoint_x+dx,y+dy) >= 20) {
+                    ++neighbors;
+                    break;
+                }
+            }
         }
-        pct = std::max(0, std::min(100, pct));
+        if (neighbors >= 2) { end_y=y; best_score=score; }
     }
-    bool is_assist = (border_ratio >= 0.32);
-    // An 80%-border EASY/NORMAL gauge that cleared is ALWAYS >= 80%; only 60%-border ASSIST needs pct >= 79 check!
-    if (!is_assist && pts.empty()) pct = 84;
-    return {true, false, is_assist, (!is_assist || pct >= 79), pct};
+    if (end_y < 0) return {true, false, true, false, -1};
+
+    int pct;
+    if (end_y <= border_y) {
+        pct = (int)std::llround(border_pct + (100.0-border_pct) * (border_y-end_y) / std::max(1,border_y-y_red_top));
+    } else {
+        pct = std::min(border_pct-1,(int)std::llround(border_pct * (double)(h-6-end_y) / std::max(1,h-6-border_y)));
+    }
+    pct = std::clamp(pct,0,100);
+    return {true,false,true,pct >= 79,pct};
 }
 
 bool detect_cleartype_failed(const uint8_t *bgra, int stride, const std::string &side) {
@@ -943,9 +954,17 @@ std::optional<ScoreRecord> IidxStreamTracker::build_play_idle_fallback() {
              rec.difficulty!=play_session_->matched_song->difficulty))
             return std::nullopt;
         std::string lamp = pending_lamp_read_ ? rec.true_lamp : compute_fallback_lamp(*play_session_);
+        if (pending_assist_wait_) {
+            const auto &ps = *play_session_;
+            if (!ps.ever_reached_end || ps.last_pct < 0) lamp.clear();
+            else if (pending_assist_clear_confirmed_)
+                lamp = resolve_true_lamp(false,GaugePanelType::Assist60,-1,GaugePanelType::Assist60,ps.last_pct);
+        }
+        pending_assist_wait_ = false;
+        pending_assist_since_ = Clock::time_point::min();
         rec.true_lamp = lamp;
         rec.clear_lamp = lamp == "FAILED" ? lamp :
-            (!rec.ascr_known ? "" : rec.has_ascr ? "A-CLEAR" : lamp);
+            (!rec.ascr_known || lamp.empty() ? "" : rec.has_ascr ? "A-CLEAR" : lamp);
         if (!pending_lamp_read_) rec.lamp_reason += "; RESULT digits + PLAY fallback lamp";
         std::string key = rec.song_key + ":" + rec.difficulty + ":" + rec.battle_type + ":" + std::to_string(rec.score) + ":" + lamp;
         if (!rec.needs_review() && !pushed_keys_.insert(key).second) return std::nullopt;
@@ -977,9 +996,9 @@ std::optional<ScoreRecord> IidxStreamTracker::build_play_idle_fallback() {
     rec.has_ascr = opt.ascr;
     rec.ascr_known = opt.ascr; // brief/cropped evidence cannot establish absence
     rec.clear_lamp = lamp == "FAILED" ? lamp : (opt.ascr ? "A-CLEAR" : "");
+    rec.true_lamp = lamp;
     std::string key = song.song_key + ":" + song.difficulty + ":" + mode + ":" + std::to_string(d.ex) + ":" + lamp;
     if (!rec.needs_review() && !pushed_keys_.insert(key).second) return std::nullopt;
-    rec.true_lamp = lamp;
     rec.lamp_reason = "OBS C++ PLAY->IDLE fallback (" + ps.gauge_type + " " + std::to_string(ps.last_pct) + "%)";
     rec.score = d.ex;
     rec.score_rate = song.max_ex > 0 ? (100.0 * d.ex / song.max_ex) : 0.0;
@@ -1187,7 +1206,14 @@ FrameOutcome IidxStreamTracker::process_frame(
                     else result_panel = GaugePanelType::EasyOrNormal80;
                 }
                 // Delegate exclusively to canonical single-source-of-truth lamp_rules.hpp!
+                const bool assist_required = requires_assist_endpoint(is_failed,result_panel,play_hint);
+                const bool assist_endpoint_missing = assist_required && g.gauge_pct < 0;
+                const bool valid_play_end = recent_battle && play_session_->ever_reached_end && recent_pct >= 0;
+                const bool assist_timed_out = pending_assist_since_ != Clock::time_point::min() &&
+                    now - pending_assist_since_ >= std::chrono::seconds(3);
+                const bool assist_pending = wait_for_assist_endpoint(assist_required,g.gauge_pct,assist_timed_out,valid_play_end);
                 std::string true_lamp = resolve_true_lamp(is_failed, result_panel, g.gauge_pct, play_hint, recent_pct);
+                if (assist_pending) true_lamp.clear();
                 std::string disp_lamp = (true_lamp == "FAILED") ? "FAILED" : (has_ascr ? "A-CLEAR" : true_lamp);
                 // Apple Vision OCR on bottom song banner (ja-JP + en-US in a single ~20ms Neural Engine call!)
                 Rect diff_r = to_rect(side == "1P" ? RESULT_DIFF_1P : RESULT_DIFF_2P, "2P", false);
@@ -1272,7 +1298,10 @@ FrameOutcome IidxStreamTracker::process_frame(
                 evidence.independently_read_notes=rows.battle_notes;
 
                 std::string push_key = matched->song_key + ":" + matched->difficulty + ":" + battle_type + ":" + std::to_string(ex) + ":" + true_lamp;
-                if (!cleartype_pending && pushed_keys_.count(push_key)) {
+                if (assist_pending && pending_assist_since_ == Clock::time_point::min())
+                    pending_assist_since_ = now;
+                if (!cleartype_pending && !assist_pending && pushed_keys_.count(push_key)) {
+                    pending_assist_since_ = Clock::time_point::min();pending_assist_wait_=false;
                     pending_result_snapshot_.reset();
                     play_session_.reset();
                     return advisory({"RESULT", "Already pushed: " + matched->title, std::nullopt},
@@ -1291,10 +1320,11 @@ FrameOutcome IidxStreamTracker::process_frame(
                 rec.mirror_type = mirror_type;
                 rec.has_ascr = has_ascr;
                 rec.ascr_known = has_ascr || (!used_early && opt.complete && !cleartype_pending);
-                rec.clear_lamp = rec.ascr_known || is_failed ? disp_lamp : "";
+                rec.clear_lamp = !assist_pending && (rec.ascr_known || is_failed) ? disp_lamp : "";
                 rec.true_lamp = true_lamp;
                 std::string g_desc = g.has_gauge
-                    ? ((g.is_hard ? "HARD " : (g.is_assist ? "ASSIST " : "EASY ")) + std::to_string(g.gauge_pct) + "%")
+                    ? (std::string(g.is_hard ? "HARD" : (g.is_assist ? "ASSIST" : "EASY")) +
+                       (g.gauge_pct >= 0 ? " " + std::to_string(g.gauge_pct) + "%" : (g.is_assist ? " endpoint unavailable" : "")))
                     : ("PLAY-fallback " + std::to_string(recent_pct) + "%");
 #ifdef _WIN32
                 rec.lamp_reason = "OBS C++ Tesseract (" + side + " " + g_desc + ")";
@@ -1313,11 +1343,15 @@ FrameOutcome IidxStreamTracker::process_frame(
                 rec.miss_count = miss;
                 rec.pgreat = pg; rec.great = gr; rec.good = gd; rec.bad = bd; rec.poor = pr;
                 rec.fast = fast; rec.slow = slow; rec.combo_break = cb;
-                if (cleartype_pending || rec.needs_review()) {
+                if (assist_endpoint_missing && !assist_pending)
+                    rec.lamp_reason += "; Assist endpoint timeout; PLAY END " + std::to_string(recent_pct) + "%";
+                if (cleartype_pending || assist_pending || rec.needs_review()) {
                     if (!pending_result_snapshot_ || pending_result_snapshot_->battle_type=="DB?" ||
                         rec.battle_type!="DB?") {
                         pending_result_snapshot_ = rec;
-                        pending_lamp_read_ = !cleartype_pending;
+                        pending_lamp_read_ = !cleartype_pending && !assist_pending;
+                        pending_assist_wait_ = assist_pending;
+                        pending_assist_clear_confirmed_ = !cleartype_pending;
                         pending_chart_session_=recent_battle?session_id_:0;
                         if (!used_verified_snapshot) pending_chart_provenance_=rows.difficulty_provenance;
                         pending_chart_verified_=recent_battle &&
@@ -1326,10 +1360,11 @@ FrameOutcome IidxStreamTracker::process_frame(
                              rows.resolved_difficulty==rec.difficulty));
                     }
                     last_result_fp_.clear();
-                    return advisory({"RESULT", "Waiting for CLEAR TYPE / options (" + rec.title + " EX " + std::to_string(ex) + ")", std::nullopt, false, true},
-                                    "lamp_or_options_unconfirmed", true);
+                    return advisory({"RESULT", std::string(assist_pending && !cleartype_pending ? "Waiting for ASSIST endpoint (" : "Waiting for CLEAR TYPE / options (") + rec.title + " EX " + std::to_string(ex) + ")", std::nullopt, false, true},
+                                    assist_pending && !cleartype_pending ? "assist_endpoint_pending" : "lamp_or_options_unconfirmed", true);
                 }
                 pushed_keys_.insert(push_key);
+                pending_assist_since_=Clock::time_point::min();pending_assist_wait_=false;
                 pending_result_snapshot_.reset();
                 play_session_.reset();
                 auto out = advisory({"RESULT", "Matched " + rec.title + " (" + rec.difficulty + ") EX " + std::to_string(ex) + " " + true_lamp, rec},
@@ -1358,6 +1393,14 @@ FrameOutcome IidxStreamTracker::process_frame(
     const bool has_play_plate = play_allowed &&
         ((preferred_side != "2P" && has_play_difficulty_plate(bgra, stride_bytes, "1P")) ||
          (preferred_side != "1P" && has_play_difficulty_plate(bgra, stride_bytes, "2P")));
+    if (pending_assist_wait_ && pending_result_snapshot_ &&
+        (!play_allowed || has_play_plate) && !is_black_transition(bgra,stride_bytes)) {
+        auto fb = build_play_idle_fallback();
+        pending_result_snapshot_.reset();
+        pending_assist_since_=Clock::time_point::min();pending_assist_wait_=false;
+        play_session_.reset();
+        if (fb) return {"RESULT","Assist endpoint skipped; PLAY END fallback: "+fb->title,fb,false,false};
+    }
     if (has_play_plate && !is_black_transition(bgra, stride_bytes)) {
         Rect pg_r = to_rect(PLAY_GAUGE, "2P", false);
         // Gauge cell colors: EASY/NORMAL = 20% red + 80% green/blue, ASSIST EASY = 40% red + 60% green
@@ -1407,6 +1450,7 @@ FrameOutcome IidxStreamTracker::process_frame(
             if (setting != "AUTO") play_session_->side = setting;
             pending_result_snapshot_.reset();
             pending_chart_session_=0;pending_chart_verified_=false;
+            pending_assist_since_=Clock::time_point::min();pending_assist_wait_=false;
             result_retries_ = option_retries_ = 0;
         }
         auto &ps = *play_session_;
@@ -1528,6 +1572,7 @@ FrameOutcome IidxStreamTracker::process_frame(
         if (!is_black && idle_sec >= fb_wait) {
             auto fb = build_play_idle_fallback();
             pending_result_snapshot_.reset();
+            pending_assist_since_=Clock::time_point::min();pending_assist_wait_=false;
             play_session_.reset();
             idle_frames_after_play_ = 0;
             saw_black_after_play_ = false;
